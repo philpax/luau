@@ -119,7 +119,7 @@ int luaL_newmetatable(lua_State* L, const char* tname)
     return 1;
 }
 
-void* luaL_checkudata(lua_State* L, int ud, const char* tname)
+void* luaL_testudata(lua_State* L, int ud, const char* tname)
 {
     void* p = lua_touserdata(L, ud);
     if (p != NULL)
@@ -134,7 +134,14 @@ void* luaL_checkudata(lua_State* L, int ud, const char* tname)
             }
         }
     }
-    luaL_typeerrorL(L, ud, tname); // else error
+    return NULL;
+}
+
+void* luaL_checkudata(lua_State* L, int ud, const char* tname)
+{
+    void* p = luaL_testudata(L, ud, tname);
+    if (p == NULL) luaL_typeerrorL(L, ud, tname);
+    return p;
 }
 
 void* luaL_checkudatatagged(lua_State* L, int ud, int tag)
@@ -351,6 +358,19 @@ void luaL_register(lua_State* L, const char* libname, const luaL_Reg* l)
     }
 }
 
+void luaL_setfuncs(lua_State* L, const luaL_Reg* l, int nup)
+{
+    luaL_checkstack(L, nup, "too many upvalues");
+    for (; l->name != NULL; l++)
+    {
+        for (int i = 0; i < nup; i++)
+            lua_pushvalue(L, -nup);
+        lua_pushcclosure(L, l->func, nup);
+        lua_setfield(L, -(nup + 2), l->name);
+    }
+    lua_pop(L, nup);
+}
+
 const char* luaL_findtable(lua_State* L, int idx, const char* fname, int szhint)
 {
     const char* e;
@@ -431,6 +451,18 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     }
 
     luaL_pushresult(&buf);
+}
+
+int luaL_ref(lua_State* L, int t)
+{
+    int ref = lua_ref(L, -1);
+    lua_pop(L, 1);
+    return ref;
+}
+
+int luaL_unref(lua_State* L, int t, int ref)
+{
+    return lua_unref(L, ref);
 }
 
 
@@ -679,7 +711,7 @@ const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
                 *e++ = ',';
                 *e++ = ' ';
             }
-            e = luai_num2str(e, luaui_maxf(q[i] / 32767.f, -1.f));
+            e = luai_num2str(e, luai_maxf(q[i] / 32767.f, -1.f));
         }
         lua_pushlstring(L, s, e - s);
         break;

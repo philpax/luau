@@ -27,8 +27,8 @@ const char* const luaT_typenames[] = {
 
 #if LUA_VECTOR_DOUBLE == 0
     "vector",
-    "quaternion",
 #endif
+    "quaternion",
 
     "string",
 

@@ -174,23 +174,6 @@ LUAU_MAYBE_UNUSED static LuaNode* hashvec(const LuaTable* t, const float* v)
     return hashpow2(t, h);
 }
 
-static LuaNode* hashquat(const LuaTable* t, const short* q)
-{
-    unsigned short i[4];
-    memcpy(i, q, sizeof(i));
-
-    // scramble bits to make sure that integer coordinates have entropy in lower bits
-    i[0] ^= i[0] >> 9;
-    i[1] ^= i[1] >> 9;
-    i[2] ^= i[2] >> 9;
-    i[3] ^= i[3] >> 9;
-
-    // Optimized Spatial Hashing for Collision Detection of Deformable Objects
-    unsigned int h = (i[0] * 73856093) ^ (i[1] * 19349663) ^ (i[2] * 83492791) ^ (i[3] * 39916801);
-
-    return hashpow2(t, h);
-}
-
 static LUAU_MAYBE_UNUSED LuaNode* hashvec(const LuaTable* t, const double* v)
 {
     uint64_t i[LUA_VECTOR_SIZE];
@@ -221,29 +204,19 @@ static LUAU_MAYBE_UNUSED LuaNode* hashvec(const LuaTable* t, const double* v)
     return hashpow2(t, h);
 }
 
-static LUAU_MAYBE_UNUSED LuaNode* hashvecf(const LuaTable* t, const float* v)
+static LuaNode* hashquat(const LuaTable* t, const short* q)
 {
-    uint32_t i[LUA_VECTOR_SIZE];
-    memcpy(i, v, sizeof(i));
-
-    // convert -0 to 0 to make sure they hash to the same value
-    i[0] = (i[0] == 0x80000000u) ? 0 : i[0];
-    i[1] = (i[1] == 0x80000000u) ? 0 : i[1];
-    i[2] = (i[2] == 0x80000000u) ? 0 : i[2];
+    unsigned short i[4];
+    memcpy(i, q, sizeof(i));
 
     // scramble bits to make sure that integer coordinates have entropy in lower bits
-    i[0] ^= i[0] >> 16;
-    i[1] ^= i[1] >> 16;
-    i[2] ^= i[2] >> 16;
+    i[0] ^= i[0] >> 9;
+    i[1] ^= i[1] >> 9;
+    i[2] ^= i[2] >> 9;
+    i[3] ^= i[3] >> 9;
 
     // Optimized Spatial Hashing for Collision Detection of Deformable Objects
-    unsigned int h = (i[0] * 73856093) ^ (i[1] * 19349663) ^ (i[2] * 83492791);
-
-#if LUA_VECTOR_SIZE == 4
-    i[3] = (i[3] == 0x80000000u) ? 0 : i[3];
-    i[3] ^= i[3] >> 16;
-    h ^= i[3] * 39916801;
-#endif
+    unsigned int h = (i[0] * 73856093) ^ (i[1] * 19349663) ^ (i[2] * 83492791) ^ (i[3] * 39916801);
 
     return hashpow2(t, h);
 }
@@ -261,7 +234,7 @@ static LuaNode* mainposition(const LuaTable* t, const TValue* key)
     case LUA_TINTEGER:
         return hashint(t, lvalue(key));
     case LUA_TVECTOR:
-        return condvectordouble(hashvec(t, vvalue(key)), hashvecf(t, vvalue(key)));
+        return hashvec(t, vvalue(key));
     case LUA_TQUATERNION:
         return hashquat(t, qvalue(key));
     case LUA_TSTRING:

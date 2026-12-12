@@ -16,6 +16,7 @@ struct luaL_Reg
 typedef struct luaL_Reg luaL_Reg;
 
 LUALIB_API void luaL_register(lua_State* L, const char* libname, const luaL_Reg* l);
+LUALIB_API void luaL_setfuncs(lua_State* L, const luaL_Reg* l, int nup);
 LUALIB_API int luaL_getmetafield(lua_State* L, int obj, const char* e);
 LUALIB_API int luaL_callmeta(lua_State* L, int obj, const char* e);
 LUALIB_API l_noret luaL_typeerrorL(lua_State* L, int narg, const char* tname);
@@ -46,6 +47,7 @@ LUALIB_API void luaL_checktype(lua_State* L, int narg, int t);
 LUALIB_API void luaL_checkany(lua_State* L, int narg);
 
 LUALIB_API int luaL_newmetatable(lua_State* L, const char* tname);
+LUALIB_API void* luaL_testudata(lua_State* L, int ud, const char* tname);
 LUALIB_API void* luaL_checkudata(lua_State* L, int ud, const char* tname);
 LUALIB_API void* luaL_checkudatatagged(lua_State* L, int ud, int tag);
 
@@ -66,6 +68,9 @@ LUALIB_API const char* luaL_typename(lua_State* L, int idx);
 
 LUALIB_API void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level);
 
+LUALIB_API int luaL_ref(lua_State* L, int t);
+LUALIB_API int luaL_unref(lua_State* L, int t, int ref);
+
 /*
 ** ===============================================================
 ** some useful macros
@@ -82,12 +87,14 @@ LUALIB_API void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int
 
 #define luaL_opt(L, f, n, d) (lua_isnoneornil(L, (n)) ? (d) : f(L, (n)))
 
-// fork-owned Lua 5.1 compat shims (2-arg form, per the fork's pushcclosurek)
-#define luaL_pushcfunction(L, fn, debugname) lua_pushcclosurek(L, fn, debugname, 0, NULL)
-#define luaL_pushcclosure(L, fn, debugname, nup) lua_pushcclosurek(L, fn, debugname, nup, NULL)
 // backwards compatibility
 #define luaL_callyieldable(L, nargs, nresults) lua_callyieldable(L, nargs, nresults)
 #define luaL_pcallyieldable(L, nargs, nresults, errfunc) lua_pcallyieldable(L, nargs, nresults, errfunc)
+
+#define luaL_pushcfunction(L, fn, debugname) lua_pushcclosurek(L, fn, debugname, 0, NULL)
+#define luaL_pushcclosure(L, fn, debugname, nup) lua_pushcclosurek(L, fn, debugname, nup, NULL)
+
+#define luaL_newlib(L, funcs) (lua_newtable(L), luaL_setfuncs(L, funcs, 0))
 
 // generic buffer manipulation
 
@@ -157,14 +164,14 @@ LUALIB_API int luaopen_debug(lua_State* L);
 #define LUA_VECLIBNAME "vector"
 LUALIB_API int luaopen_vector(lua_State* L);
 
+#define LUA_INTLIBNAME "integer"
+LUALIB_API int luaopen_integer(lua_State* L);
+
 #define LUA_QUATLIBNAME "quaternion"
 LUALIB_API int luaopen_quaternion(lua_State* L);
 
 #define LUA_PKGLIBNAME "package"
 LUALIB_API int luaopen_package(lua_State* L);
-
-#define LUA_INTLIBNAME "integer"
-LUALIB_API int luaopen_integer(lua_State* L);
 
 // open all builtin libraries
 LUALIB_API void luaL_openlibs(lua_State* L);

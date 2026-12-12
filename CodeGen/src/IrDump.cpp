@@ -744,10 +744,10 @@ static void appendVmConstant(std::string& result, Proto* proto, int index)
     {
         const short* q = constant.value.q;
 
-        float x = luaui_maxf(q[0] / 32767.f, -1.f);
-        float y = luaui_maxf(q[1] / 32767.f, -1.f);
-        float z = luaui_maxf(q[2] / 32767.f, -1.f);
-        float w = luaui_maxf(q[3] / 32767.f, -1.f);
+        float x = luai_maxf(q[0] / 32767.f, -1.f);
+        float y = luai_maxf(q[1] / 32767.f, -1.f);
+        float z = luai_maxf(q[2] / 32767.f, -1.f);
+        float w = luai_maxf(q[3] / 32767.f, -1.f);
 
         append(result, "%.9g, %.9g, %.9g, %.9g", x, y, z, w);
     }

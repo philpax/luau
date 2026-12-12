@@ -402,6 +402,61 @@ declare buffer: {
 
 )BUILTIN_SRC";
 
+static const char* const kBuiltinDefinitionIntegerSrc = R"BUILTIN_SRC(
+
+declare integer: {
+    create: @checked (x: number) -> integer,
+    tonumber: @checked (x: integer) -> number,
+    neg: @checked (value: integer) -> integer,
+    add: @checked (x: integer, y: integer) -> integer,
+    sub: @checked (x: integer, y: integer) -> integer,
+    mul: @checked (x: integer, y: integer) -> integer,
+    div: @checked (x: integer, y: integer) -> integer,
+    rem: @checked (x: integer, y: integer) -> integer,
+    idiv: @checked (x: integer, y: integer) -> integer,
+    mod: @checked (x: integer, y: integer) -> integer,
+    udiv: @checked (x: integer, y: integer) -> integer,
+    urem: @checked (x: integer, y: integer) -> integer,
+    min: @checked (integer, ...integer) -> integer,
+    max: @checked (integer, ...integer) -> integer,
+    band: @checked (...integer) -> integer,
+    bor: @checked (...integer) -> integer,
+    bnot: @checked (x: integer) -> integer,
+    bxor: @checked (...integer) -> integer,
+    lt: @checked (x: integer, y: integer) -> boolean,
+    le: @checked (x: integer, y: integer) -> boolean,
+    ult: @checked (x: integer, y: integer) -> boolean,
+    ule: @checked (x: integer, y: integer) -> boolean,
+    gt: @checked (x: integer, y: integer) -> boolean,
+    ge: @checked (x: integer, y: integer) -> boolean,
+    ugt: @checked (x: integer, y: integer) -> boolean,
+    uge: @checked (x: integer, y: integer) -> boolean,
+    lshift: @checked (x: integer, numBitPositions: integer) -> integer,
+    rshift: @checked (x: integer, numBitPositions: integer) -> integer,
+    arshift: @checked (x: integer, numBitPositions: integer) -> integer,
+    lrotate: @checked (x: integer, numBitPositions: integer) -> integer,
+    rrotate: @checked (x: integer, numBitPositions: integer) -> integer,
+    extract: @checked (value: integer, bitPosition: integer, numBits: integer?) -> integer,
+    replace: @checked (value: integer, replacement: integer, bitPosition: integer, numBits: integer?) -> integer,
+    clamp: @checked (value: integer, min: integer, max: integer) -> integer,
+    btest: @checked (...integer) -> boolean,
+    countrz: @checked (x: integer) -> integer,
+    countlz: @checked (x: integer) -> integer,
+    bswap: @checked (x: integer) -> integer,
+    fromstring: @checked (str: string, base: number?) -> integer,
+    minsigned: integer,
+    maxsigned: integer
+}
+
+)BUILTIN_SRC";
+
+static const char* kBuiltinDefinitionClassSrc = R"CLASS_SRC(
+declare class: {
+    isinstance: @checked (o: unknown, c: class) -> boolean,
+    classof: @checked (o: unknown) -> class?
+}
+)CLASS_SRC";
+
 static const char* const kBuiltinDefinitionVectorSrc = R"BUILTIN_SRC(
 
 -- While vector would have been better represented as a built-in primitive type, type solver extern type handling covers most of the properties
@@ -472,61 +527,6 @@ declare quaternion: {
 
 )BUILTIN_SRC";
 
-static const char* const kBuiltinDefinitionIntegerSrc = R"BUILTIN_SRC(
-
-declare integer: {
-    create: @checked (x: number) -> integer,
-    tonumber: @checked (x: integer) -> number,
-    neg: @checked (value: integer) -> integer,
-    add: @checked (x: integer, y: integer) -> integer,
-    sub: @checked (x: integer, y: integer) -> integer,
-    mul: @checked (x: integer, y: integer) -> integer,
-    div: @checked (x: integer, y: integer) -> integer,
-    rem: @checked (x: integer, y: integer) -> integer,
-    idiv: @checked (x: integer, y: integer) -> integer,
-    mod: @checked (x: integer, y: integer) -> integer,
-    udiv: @checked (x: integer, y: integer) -> integer,
-    urem: @checked (x: integer, y: integer) -> integer,
-    min: @checked (integer, ...integer) -> integer,
-    max: @checked (integer, ...integer) -> integer,
-    band: @checked (...integer) -> integer,
-    bor: @checked (...integer) -> integer,
-    bnot: @checked (x: integer) -> integer,
-    bxor: @checked (...integer) -> integer,
-    lt: @checked (x: integer, y: integer) -> boolean,
-    le: @checked (x: integer, y: integer) -> boolean,
-    ult: @checked (x: integer, y: integer) -> boolean,
-    ule: @checked (x: integer, y: integer) -> boolean,
-    gt: @checked (x: integer, y: integer) -> boolean,
-    ge: @checked (x: integer, y: integer) -> boolean,
-    ugt: @checked (x: integer, y: integer) -> boolean,
-    uge: @checked (x: integer, y: integer) -> boolean,
-    lshift: @checked (x: integer, numBitPositions: integer) -> integer,
-    rshift: @checked (x: integer, numBitPositions: integer) -> integer,
-    arshift: @checked (x: integer, numBitPositions: integer) -> integer,
-    lrotate: @checked (x: integer, numBitPositions: integer) -> integer,
-    rrotate: @checked (x: integer, numBitPositions: integer) -> integer,
-    extract: @checked (value: integer, bitPosition: integer, numBits: integer?) -> integer,
-    replace: @checked (value: integer, replacement: integer, bitPosition: integer, numBits: integer?) -> integer,
-    clamp: @checked (value: integer, min: integer, max: integer) -> integer,
-    btest: @checked (...integer) -> boolean,
-    countrz: @checked (x: integer) -> integer,
-    countlz: @checked (x: integer) -> integer,
-    bswap: @checked (x: integer) -> integer,
-    fromstring: @checked (str: string, base: number?) -> integer,
-    minsigned: integer,
-    maxsigned: integer
-}
-
-)BUILTIN_SRC";
-
-static const char* kBuiltinDefinitionClassSrc = R"CLASS_SRC(
-declare class: {
-    isinstance: @checked (o: unknown, c: class) -> boolean,
-    classof: @checked (o: unknown) -> class?
-}
-)CLASS_SRC";
-
 std::string getBuiltinDefinitionSource()
 {
     std::string result = FFlag::LuauRemoveLoadstringFromBuiltinDefinitions ? kBuiltinDefinitionBaseSrc : kBuiltinDefinitionBaseSrc_DEPRECATED;
@@ -551,10 +551,6 @@ std::string getBuiltinDefinitionSource()
     else
         result += kBuiltinDefinitionBufferSrc_NOINTEGER;
 
-    result += kBuiltinDefinitionVectorSrc;
-
-    result += kBuiltinDefinitionQuaternionSrc;
-
     if (FFlag::LuauIntegerType2 && FFlag::LuauIntegerLibrary)
     {
         result += kBuiltinDefinitionIntegerSrc;
@@ -564,6 +560,10 @@ std::string getBuiltinDefinitionSource()
     {
         result += kBuiltinDefinitionClassSrc;
     }
+
+    result += kBuiltinDefinitionVectorSrc;
+
+    result += kBuiltinDefinitionQuaternionSrc;
 
     return result;
 }

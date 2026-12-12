@@ -639,7 +639,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             if (vectorDoublePrecision)
             {
                 if (count == 1)
-                    return cvectord(args[0].valueNumber, args[0].valueNumber, args[0].valueNumber, 0.0);
+                    return cvectord(args[0].valueNumber, args[0].valueNumber, args[0].valueNumber, args[0].valueNumber);
                 else if (count == 2 && args[1].type == Constant::Type_Number)
                     return cvectord(args[0].valueNumber, args[1].valueNumber, 0.0, 0.0);
                 else if (count == 3 && args[1].type == Constant::Type_Number && args[2].type == Constant::Type_Number)
@@ -650,7 +650,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             else
             {
                 if (count == 1)
-                    return cvectorf(float(args[0].valueNumber), float(args[0].valueNumber), float(args[0].valueNumber), 0.0f);
+                    return cvectorf(float(args[0].valueNumber), float(args[0].valueNumber), float(args[0].valueNumber), float(args[0].valueNumber));
                 else if (count == 2 && args[1].type == Constant::Type_Number)
                     return cvectorf(float(args[0].valueNumber), float(args[1].valueNumber), 0.0f, 0.0f);
                 else if (count == 3 && args[1].type == Constant::Type_Number && args[2].type == Constant::Type_Number)

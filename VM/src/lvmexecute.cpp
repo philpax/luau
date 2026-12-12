@@ -665,6 +665,29 @@ reentry:
 
                         // fall through to slow path
                     }
+                    else if (LUAU_UNLIKELY(FFlag::DebugLuauUserDefinedClassesRuntime && ttisobject(rb)))
+                    {
+                        // fast-path: the "hash line" is an offset that points
+                        // to the class member with the same name.
+                        uint8_t slot = LUAU_INSN_C(insn);
+                        LuauObject* inst = objectvalue(rb);
+                        if (LUAU_LIKELY(slot < inst->lclass->numberofallmembers && tsvalue(kv) == inst->lclass->offsettomember[slot]))
+                        {
+                            setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
+                            VM_NEXT();
+                        }
+                        // slow-er path: the slot mismatched so we fall back to looking up the offset from the string.
+                        else
+                        {
+                            const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
+                            if (ttisnil(offset))
+                                luaG_missingmembererror(L, rb, kv);
+                            const uint32_t offsetnum = uint32_t(nvalue(offset));
+                            setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
+                            VM_PATCH_C(pc - 2, offsetnum);
+                            VM_NEXT();
+                        }
+                    }
                     else if (ttisquaternion(rb))
                     {
                         // fast-path: quick case-insensitive comparison with "X"/"Y"/"Z"
@@ -678,7 +701,7 @@ reentry:
                         if (unsigned(ic) < 4 && name[1] == '\0')
                         {
                             const short* q = qvalue(rb); // silences ubsan when indexing v[]
-                            setnvalue(ra, luaui_maxf(q[ic] / 32767.f, -1.f));
+                            setnvalue(ra, luai_maxf(q[ic] / 32767.f, -1.f));
                             VM_NEXT();
                         }
 
@@ -702,29 +725,6 @@ reentry:
                         }
 
                         // fall through to slow path
-                    }
-                    else if (LUAU_UNLIKELY(FFlag::DebugLuauUserDefinedClassesRuntime && ttisobject(rb)))
-                    {
-                        // fast-path: the "hash line" is an offset that points
-                        // to the class member with the same name.
-                        uint8_t slot = LUAU_INSN_C(insn);
-                        LuauObject* inst = objectvalue(rb);
-                        if (LUAU_LIKELY(slot < inst->lclass->numberofallmembers && tsvalue(kv) == inst->lclass->offsettomember[slot]))
-                        {
-                            setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
-                            VM_NEXT();
-                        }
-                        // slow-er path: the slot mismatched so we fall back to looking up the offset from the string.
-                        else
-                        {
-                            const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
-                            if (ttisnil(offset))
-                                luaG_missingmembererror(L, rb, kv);
-                            const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
-                            VM_PATCH_C(pc - 2, offsetnum);
-                            VM_NEXT();
-                        }
                     }
 
                     // fall through to slow path
@@ -1936,10 +1936,10 @@ reentry:
                 {
                     const short* qb = qvalue(rb);
                     const float* vc = vvalue(rc);
-                    float qx = luaui_maxf(qb[0] / 32767.f, -1.f);
-                    float qy = luaui_maxf(qb[1] / 32767.f, -1.f);
-                    float qz = luaui_maxf(qb[2] / 32767.f, -1.f);
-                    float qw = luaui_maxf(qb[3] / 32767.f, -1.f);
+                    float qx = luai_maxf(qb[0] / 32767.f, -1.f);
+                    float qy = luai_maxf(qb[1] / 32767.f, -1.f);
+                    float qz = luai_maxf(qb[2] / 32767.f, -1.f);
+                    float qw = luai_maxf(qb[3] / 32767.f, -1.f);
                     float cx = qy * vc[2] - qz * vc[1];
                     float cy = qz * vc[0] - qx * vc[2];
                     float cz = qx * vc[1] - qy * vc[0];
@@ -1958,14 +1958,14 @@ reentry:
                 {
                     const short* qb = qvalue(rb);
                     const short* qc = qvalue(rc);
-                    float bx = luaui_maxf(qb[0] / 32767.f, -1.f);
-                    float by = luaui_maxf(qb[1] / 32767.f, -1.f);
-                    float bz = luaui_maxf(qb[2] / 32767.f, -1.f);
-                    float bw = luaui_maxf(qb[3] / 32767.f, -1.f);
-                    float cx = luaui_maxf(qc[0] / 32767.f, -1.f);
-                    float cy = luaui_maxf(qc[1] / 32767.f, -1.f);
-                    float cz = luaui_maxf(qc[2] / 32767.f, -1.f);
-                    float cw = luaui_maxf(qc[3] / 32767.f, -1.f);
+                    float bx = luai_maxf(qb[0] / 32767.f, -1.f);
+                    float by = luai_maxf(qb[1] / 32767.f, -1.f);
+                    float bz = luai_maxf(qb[2] / 32767.f, -1.f);
+                    float bw = luai_maxf(qb[3] / 32767.f, -1.f);
+                    float cx = luai_maxf(qc[0] / 32767.f, -1.f);
+                    float cy = luai_maxf(qc[1] / 32767.f, -1.f);
+                    float cz = luai_maxf(qc[2] / 32767.f, -1.f);
+                    float cw = luai_maxf(qc[3] / 32767.f, -1.f);
                     setqvalue(
                         ra,
                         bx * cw + bw * cx + by * cz - bz * cy,

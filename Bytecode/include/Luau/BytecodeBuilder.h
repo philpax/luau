@@ -210,11 +210,10 @@ protected:
             Type_Nil,
             Type_Boolean,
             Type_Number,
-            Type_Vector,
-            Type_Quaternion,
             Type_Integer,
             Type_Vectorf,
             Type_Vectord,
+            Type_Quaternion,
             Type_String,
             Type_Import,
             Type_Table,
@@ -227,11 +226,10 @@ protected:
         {
             bool valueBoolean;
             double valueNumber;
-            float valueVector[4];
-            short valueQuaternion[4];
             int64_t valueInteger64;
             float valueVectorf[4];
             double valueVectord[4];
+            short valueQuaternion[4];
             unsigned int valueString; // index into string table
             uint32_t valueImport;     // 10-10-10-2 encoded import id
             uint32_t valueTable;      // index into tableShapes[]

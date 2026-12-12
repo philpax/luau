@@ -83,8 +83,8 @@ enum lua_Type
     // When vector components are 'float', vector fits into the TValue
 #if LUA_VECTOR_DOUBLE == 0
     LUA_TVECTOR,
-    LUA_TQUATERNION, // fork-owned: inline value type (int16 storage), valid while vectors are inline floats
 #endif
+    LUA_TQUATERNION,
 
     LUA_TSTRING, // all types above this must be value types, all types below this must be GC types - see iscollectable
 
@@ -517,6 +517,7 @@ LUA_API int lua_unref(lua_State* L, int ref);
 #define lua_newuserdata(L, s) lua_newuserdatatagged(L, s, 0)
 
 #define lua_strlen(L, i) lua_objlen(L, (i))
+#define lua_rawlen(L, i) lua_objlen(L, (i))
 
 #define lua_isfunction(L, n) (lua_type(L, (n)) == LUA_TFUNCTION)
 #define lua_istable(L, n) (lua_type(L, (n)) == LUA_TTABLE)
@@ -543,6 +544,7 @@ LUA_API int lua_unref(lua_State* L, int ref);
 
 #define lua_setglobal(L, s) lua_setfield(L, LUA_GLOBALSINDEX, (s))
 #define lua_getglobal(L, s) lua_getfield(L, LUA_GLOBALSINDEX, (s))
+#define lua_pushglobaltable(L) lua_pushvalue(L, LUA_GLOBALSINDEX)
 
 #define lua_tostring(L, i) lua_tolstring(L, (i), NULL)
 

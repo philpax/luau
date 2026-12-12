@@ -598,7 +598,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
             if (unsigned(ic) < 4 && name[1] == '\0')
             {
                 const short* q = qvalue(rb); // silences ubsan when indexing v[]
-                setnvalue(ra, luaui_maxf(q[ic] / 32767.f, -1.f));
+                setnvalue(ra, luai_maxf(q[ic] / 32767.f, -1.f));
                 return pc;
             }
 

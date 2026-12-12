@@ -36,7 +36,7 @@ typedef union
     double n;
     int b;
     int64_t l;
-    short q[4]; // fork-owned: quaternion int16 (Q15-ish) storage
+    short q[4];
     float v[2]; // v[0], v[1] live here; v[2] lives in TValue::extra
 } Value;
 

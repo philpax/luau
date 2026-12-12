@@ -20,11 +20,10 @@ struct Constant
         Type_Nil,
         Type_Boolean,
         Type_Number,
-        Type_Vector,
-        Type_Quaternion,
         Type_Integer,
         Type_Vectorf,
         Type_Vectord,
+        Type_Quaternion,
         Type_String,
         Type_Table,
     };
@@ -36,11 +35,10 @@ struct Constant
     {
         bool valueBoolean;
         double valueNumber;
-        float valueVector[4];
-        short valueQuaternion[4];
         int64_t valueInteger64;
         float valueVectorf[4];
         double valueVectord[4];
+        short valueQuaternion[4];
         size_t valueTable;                 // index pointing to constant table entry with table's constant properties
         const char* valueString = nullptr; // length stored in stringLength
     };

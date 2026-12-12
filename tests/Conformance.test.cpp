@@ -848,16 +848,16 @@ void setupUserdataHelpers(lua_State* L)
     lua_pushvalue(L, -1);
     lua_setuserdatametatable(L, kTagVec2);
 
-lua_pushcfunction(L, lua_vec2_index);
-    lua_setfield(L, -2, "__index");
-
     lua_pushliteral(L, "vec2");
     lua_setfield(L, -2, "__type");
+
+    luaL_pushcfunction(L, lua_vec2_index, nullptr);
+    lua_setfield(L, -2, "__index");
 
     luaL_pushcfunction(L, lua_vec2_newindex, nullptr);
     lua_setfield(L, -2, "__newindex");
 
-    lua_pushcfunction(L, lua_vec2_namecall);
+    luaL_pushcfunction(L, lua_vec2_namecall, nullptr);
     lua_setfield(L, -2, "__namecall");
 
     lua_pushcclosurek(

@@ -1537,7 +1537,7 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_MATH_ISNAN:
     case LBF_MATH_ISINF:
     case LBF_MATH_ISFINITE:
-case LBF_VECTOR_UNPACK:
+    case LBF_VECTOR_UNPACK:
     case LBF_VECTOR_DISTANCE:
     case LBF_QUATERNION_PACK:
     case LBF_QUATERNION_UNPACK:

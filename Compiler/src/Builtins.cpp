@@ -300,25 +300,6 @@ static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& op
             return LBF_VECTOR_LERP;
     }
 
-    if (builtin.isGlobal("quaternion"))
-        return LBF_QUATERNION_ANGLEAXIS;
-
-    if (builtin.object == "quaternion")
-    {
-        if (builtin.method == "pack")
-            return LBF_QUATERNION_PACK;
-        if (builtin.method == "unpack")
-            return LBF_QUATERNION_UNPACK;
-        if (builtin.method == "conjugate")
-            return LBF_QUATERNION_CONJUGATE;
-        if (builtin.method == "angleaxis")
-            return LBF_QUATERNION_ANGLEAXIS;
-        if (builtin.method == "toangleaxis")
-            return LBF_QUATERNION_TOANGLEAXIS;
-        if (builtin.method == "direction")
-            return LBF_QUATERNION_DIRECTION;
-    }
-
     if (FFlag::LuauIntegerFastcalls && builtin.object == "integer")
     {
         if (builtin.method == "add")
@@ -395,6 +376,25 @@ static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& op
             return LBF_INTEGER_EXTRACT;
         if (builtin.method == "tonumber")
             return LBF_INTEGER_TONUMBER;
+    }
+
+    if (builtin.isGlobal("quaternion"))
+        return LBF_QUATERNION_ANGLEAXIS;
+
+    if (builtin.object == "quaternion")
+    {
+        if (builtin.method == "pack")
+            return LBF_QUATERNION_PACK;
+        if (builtin.method == "unpack")
+            return LBF_QUATERNION_UNPACK;
+        if (builtin.method == "conjugate")
+            return LBF_QUATERNION_CONJUGATE;
+        if (builtin.method == "angleaxis")
+            return LBF_QUATERNION_ANGLEAXIS;
+        if (builtin.method == "toangleaxis")
+            return LBF_QUATERNION_TOANGLEAXIS;
+        if (builtin.method == "direction")
+            return LBF_QUATERNION_DIRECTION;
     }
 
     if (options.vectorCtor)

@@ -29,7 +29,7 @@ static int vector_pack(lua_State* L)
 
 static int vector_unpack(lua_State* L)
 {
-    const float* v = luaL_checkvector(L, 1);
+    const LUA_VECTOR_TYPE* v = luaL_checkvector(L, 1);
 
     lua_pushnumber(L, v[0]);
     lua_pushnumber(L, v[1]);
@@ -68,7 +68,7 @@ static int vector_normalize(lua_State* L)
     }
     else
     {
-        lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
+        lua_pushvector(L, LUA_VECTOR_TYPE(0), LUA_VECTOR_TYPE(0), LUA_VECTOR_TYPE(0), LUA_VECTOR_TYPE(0));
     }
 #else
     LUA_VECTOR_TYPE length2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
@@ -79,7 +79,7 @@ static int vector_normalize(lua_State* L)
     }
     else
     {
-        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+        lua_pushvector(L, LUA_VECTOR_TYPE(0), LUA_VECTOR_TYPE(0), LUA_VECTOR_TYPE(0));
     }
 #endif
 
@@ -88,18 +88,18 @@ static int vector_normalize(lua_State* L)
 
 static int vector_distance(lua_State* L)
 {
-    const float* a = luaL_checkvector(L, 1);
-    const float* b = luaL_checkvector(L, 2);
+    const LUA_VECTOR_TYPE* a = luaL_checkvector(L, 1);
+    const LUA_VECTOR_TYPE* b = luaL_checkvector(L, 2);
 
-    float dx = a[0] - b[0];
-    float dy = a[1] - b[1];
-    float dz = a[2] - b[2];
+    LUA_VECTOR_TYPE dx = a[0] - b[0];
+    LUA_VECTOR_TYPE dy = a[1] - b[1];
+    LUA_VECTOR_TYPE dz = a[2] - b[2];
 
 #if LUA_VECTOR_SIZE == 4
-    float dw = a[3] - b[3];
-    lua_pushnumber(L, sqrtf(dx * dx + dy * dy + dz * dz + dw * dw));
+    LUA_VECTOR_TYPE dw = a[3] - b[3];
+    lua_pushnumber(L, luai_sqrt(dx * dx + dy * dy + dz * dz + dw * dw));
 #else
-    lua_pushnumber(L, sqrtf(dx * dx + dy * dy + dz * dz));
+    lua_pushnumber(L, luai_sqrt(dx * dx + dy * dy + dz * dz));
 #endif
 
     return 1;
@@ -303,19 +303,14 @@ static int vector_max(lua_State* L)
 
 static int vector_lerp(lua_State* L)
 {
-    const float* a = luaL_checkvector(L, 1);
-    const float* b = luaL_checkvector(L, 2);
-    float t = float(luaL_checknumber(L, 3));
-
-    float x = a[0] + (b[0] - a[0]) * t;
-    float y = a[1] + (b[1] - a[1]) * t;
-    float z = a[2] + (b[2] - a[2]) * t;
+    const LUA_VECTOR_TYPE* a = luaL_checkvector(L, 1);
+    const LUA_VECTOR_TYPE* b = luaL_checkvector(L, 2);
+    const LUA_VECTOR_TYPE t = LUA_VECTOR_TYPE(luaL_checknumber(L, 3));
 
 #if LUA_VECTOR_SIZE == 4
-    float w = a[3] + (b[3] - a[3]) * t;
-    lua_pushvector(L, x, y, z, w);
+    lua_pushvector(L, luai_lerp(a[0], b[0], t), luai_lerp(a[1], b[1], t), luai_lerp(a[2], b[2], t), luai_lerp(a[3], b[3], t));
 #else
-    lua_pushvector(L, x, y, z);
+    lua_pushvector(L, luai_lerp(a[0], b[0], t), luai_lerp(a[1], b[1], t), luai_lerp(a[2], b[2], t));
 #endif
 
     return 1;
@@ -323,25 +318,25 @@ static int vector_lerp(lua_State* L)
 
 static int vector_rotate(lua_State* L)
 {
-    const float* v = luaL_checkvector(L, 1);
+    const LUA_VECTOR_TYPE* v = luaL_checkvector(L, 1);
     const short* q = luaL_checkquaternion(L, 2);
 
-    float qx = fmaxf(q[0] / 32767.f, -1.f);
-    float qy = fmaxf(q[1] / 32767.f, -1.f);
-    float qz = fmaxf(q[2] / 32767.f, -1.f);
-    float qw = fmaxf(q[3] / 32767.f, -1.f);
+    LUA_VECTOR_TYPE qx = luai_maxf(q[0] / 32767., -1.);
+    LUA_VECTOR_TYPE qy = luai_maxf(q[1] / 32767., -1.);
+    LUA_VECTOR_TYPE qz = luai_maxf(q[2] / 32767., -1.);
+    LUA_VECTOR_TYPE qw = luai_maxf(q[3] / 32767., -1.);
 
-    float u[3] = { qx, qy, qz };
-    float c[3] = { qy * v[2] - qz * v[1], qz * v[0] - qx * v[2], qx * v[1] - qy * v[0] };
+    LUA_VECTOR_TYPE u[3] = { qx, qy, qz };
+    LUA_VECTOR_TYPE c[3] = { qy * v[2] - qz * v[1], qz * v[0] - qx * v[2], qx * v[1] - qy * v[0] };
 
-    float uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
-    float uv = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    float s = qw * qw - uu;
+    LUA_VECTOR_TYPE uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    LUA_VECTOR_TYPE uv = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    LUA_VECTOR_TYPE s = qw * qw - uu;
 
-    float out[3];
-    out[0] = v[0] * s + u[0] * 2.f * uv + c[0] * 2.f * qw;
-    out[1] = v[1] * s + u[1] * 2.f * uv + c[1] * 2.f * qw;
-    out[2] = v[2] * s + u[2] * 2.f * uv + c[2] * 2.f * qw;
+    LUA_VECTOR_TYPE out[3];
+    out[0] = v[0] * s + u[0] * LUA_VECTOR_TYPE(2.) * uv + c[0] * LUA_VECTOR_TYPE(2.) * qw;
+    out[1] = v[1] * s + u[1] * LUA_VECTOR_TYPE(2.) * uv + c[1] * LUA_VECTOR_TYPE(2.) * qw;
+    out[2] = v[2] * s + u[2] * LUA_VECTOR_TYPE(2.) * uv + c[2] * LUA_VECTOR_TYPE(2.) * qw;
 
 #if LUA_VECTOR_SIZE == 4
     lua_pushvector(L, out[0], out[1], out[2], 0.f);
@@ -462,28 +457,6 @@ static const luaL_Reg vectorlib[] = {
     {"rotate", vector_rotate},
     {NULL, NULL},
 };
-
-static void createmetatable(lua_State* L)
-{
-    lua_createtable(L, 0, 1); // create metatable for vectors
-
-    // push dummy vector
-#if LUA_VECTOR_SIZE == 4
-    lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
-#else
-    lua_pushvector(L, 0.0f, 0.0f, 0.0f);
-#endif
-
-    lua_pushvalue(L, -2);
-    lua_setmetatable(L, -2); // set vector metatable
-    lua_pop(L, 1);           // pop dummy vector
-
-    lua_pushcfunction(L, vector_index);
-    lua_setfield(L, -2, "__index");
-
-    lua_setreadonly(L, -1, true);
-    lua_pop(L, 1); // pop the metatable
-}
 
 int luaopen_vector(lua_State* L)
 {

@@ -586,14 +586,14 @@ void luaV_doarithimpl(lua_State* L, StkId ra, const TValue* rb, const TValue* rc
         switch (op)
         {
         case TM_MUL: {
-            float bx = luaui_maxf(qb[0] / 32767.f, -1.f);
-            float by = luaui_maxf(qb[1] / 32767.f, -1.f);
-            float bz = luaui_maxf(qb[2] / 32767.f, -1.f);
-            float bw = luaui_maxf(qb[3] / 32767.f, -1.f);
-            float cx = luaui_maxf(qc[0] / 32767.f, -1.f);
-            float cy = luaui_maxf(qc[1] / 32767.f, -1.f);
-            float cz = luaui_maxf(qc[2] / 32767.f, -1.f);
-            float cw = luaui_maxf(qc[3] / 32767.f, -1.f);
+            float bx = luai_maxf(qb[0] / 32767.f, -1.f);
+            float by = luai_maxf(qb[1] / 32767.f, -1.f);
+            float bz = luai_maxf(qb[2] / 32767.f, -1.f);
+            float bw = luai_maxf(qb[3] / 32767.f, -1.f);
+            float cx = luai_maxf(qc[0] / 32767.f, -1.f);
+            float cy = luai_maxf(qc[1] / 32767.f, -1.f);
+            float cz = luai_maxf(qc[2] / 32767.f, -1.f);
+            float cw = luai_maxf(qc[3] / 32767.f, -1.f);
             setqvalue(
                 ra,
                 bx * cw + bw * cx + by * cz - bz * cy,
@@ -613,10 +613,10 @@ void luaV_doarithimpl(lua_State* L, StkId ra, const TValue* rb, const TValue* rc
         {
         case TM_MUL: {
             float q[4] = {
-                luaui_maxf(qb[0] / 32767.f, -1.f),
-                luaui_maxf(qb[1] / 32767.f, -1.f),
-                luaui_maxf(qb[2] / 32767.f, -1.f),
-                luaui_maxf(qb[3] / 32767.f, -1.f)
+                luai_maxf(qb[0] / 32767.f, -1.f),
+                luai_maxf(qb[1] / 32767.f, -1.f),
+                luai_maxf(qb[2] / 32767.f, -1.f),
+                luai_maxf(qb[3] / 32767.f, -1.f)
             };
 
             float c[3] = {
