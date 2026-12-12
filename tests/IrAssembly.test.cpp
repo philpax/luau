@@ -238,13 +238,20 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "A64Float4DotIncludesW")
     build.beginBlock(build.block(IrBlockKind::Internal));
     IrOp a = build.inst(IrCmd::LOAD_TVALUE, build.vmReg(0));
     IrOp b = build.inst(IrCmd::LOAD_TVALUE, build.vmReg(1));
-    IrOp dot = build.inst(IrCmd::DOT_VEC, a, b);
+    IrOp dot = build.inst(IrCmd::DOT_VEC, a, b, build.constInt(4));
     build.inst(IrCmd::STORE_DOUBLE, build.vmReg(2), build.inst(IrCmd::FLOAT_TO_NUM, dot));
     build.inst(IrCmd::RETURN, build.vmReg(2), build.constInt(1));
     updateUseCounts(build.function);
 
     std::string text = lower();
-    CHECK(text.find("[3]") != std::string::npos);
+    CAPTURE(text);
+
+    // The four-lane pairwise add folds z and w together. A three-lane dot product reads z through a lane instead.
+    size_t pairs = text.find("faddp");
+    REQUIRE(pairs != std::string::npos);
+    CHECK(text.substr(pairs, text.find('\n', pairs) - pairs).find(".4s") != std::string::npos);
+    CHECK(text.find("faddp", pairs + 1) != std::string::npos);
+    CHECK(text.find("[2]") == std::string::npos);
 }
 #endif
 
