@@ -12,6 +12,8 @@ on:
 
 jobs:
   callgrind:
+    # publishing the results needs a token that only the upstream repository has
+    if: github.repository == 'luau-lang/luau'
     strategy:
       matrix:
         os: [ubuntu-22.04]

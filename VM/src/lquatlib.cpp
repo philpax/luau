@@ -184,11 +184,12 @@ static int quaternion_between(lua_State* L)
 
 static int quaternion_lookdir(lua_State* L)
 {
-    const float yup[3] = { 0.f, 1.f, 0.f };
-    const float* dir = luaL_checkvector(L, 1);
-    const float* up = luaL_optvector(L, 2, yup);
+    const LUA_VECTOR_TYPE yup[LUA_VECTOR_SIZE] = { 0.f, 1.f, 0.f };
+    const LUA_VECTOR_TYPE* dir = luaL_checkvector(L, 1);
+    const LUA_VECTOR_TYPE* upvector = luaL_optvector(L, 2, yup);
+    const float up[3] = { float(upvector[0]), float(upvector[1]), float(upvector[2]) };
 
-    float Z[3] = { -dir[0], -dir[1], -dir[2] };
+    float Z[3] = { float(-dir[0]), float(-dir[1]), float(-dir[2]) };
     float length = sqrtf(Z[0] * Z[0] + Z[1] * Z[1] + Z[2] * Z[2]);
 
     if (length == 0.f) {

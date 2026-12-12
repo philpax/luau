@@ -579,7 +579,7 @@ void luaV_doarithimpl(lua_State* L, StkId ra, const TValue* rb, const TValue* rc
                 luai_maxf(qb[3] / 32767.f, -1.f)
             };
 
-            float c[3] = {
+            LUA_VECTOR_TYPE c[3] = {
                 q[1] * vc[2] - q[2] * vc[1],
                 q[2] * vc[0] - q[0] * vc[2],
                 q[0] * vc[1] - q[1] * vc[0]
@@ -588,9 +588,9 @@ void luaV_doarithimpl(lua_State* L, StkId ra, const TValue* rb, const TValue* rc
             setvvalue(
                 L,
                 ra,
-                float(vc[0] + 2.f * (q[1] * (c[2] + q[3] * vc[2]) - q[2] * (c[1] + q[3] * vc[1]))),
-                float(vc[1] + 2.f * (q[2] * (c[0] + q[3] * vc[0]) - q[0] * (c[2] + q[3] * vc[2]))),
-                float(vc[2] + 2.f * (q[0] * (c[1] + q[3] * vc[1]) - q[1] * (c[0] + q[3] * vc[0]))),
+                LUA_VECTOR_TYPE(vc[0] + 2.f * (q[1] * (c[2] + q[3] * vc[2]) - q[2] * (c[1] + q[3] * vc[1]))),
+                LUA_VECTOR_TYPE(vc[1] + 2.f * (q[2] * (c[0] + q[3] * vc[0]) - q[0] * (c[2] + q[3] * vc[2]))),
+                LUA_VECTOR_TYPE(vc[2] + 2.f * (q[0] * (c[1] + q[3] * vc[1]) - q[1] * (c[0] + q[3] * vc[0]))),
                 0.f
             );
             return;

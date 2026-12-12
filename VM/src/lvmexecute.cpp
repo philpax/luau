@@ -1931,21 +1931,21 @@ reentry:
                 else if (ttisquaternion(rb) && ttisvector(rc))
                 {
                     const short* qb = qvalue(rb);
-                    const float* vc = vvalue(rc);
+                    const LUA_VECTOR_TYPE* vc = vvalue(rc);
                     float qx = luai_maxf(qb[0] / 32767.f, -1.f);
                     float qy = luai_maxf(qb[1] / 32767.f, -1.f);
                     float qz = luai_maxf(qb[2] / 32767.f, -1.f);
                     float qw = luai_maxf(qb[3] / 32767.f, -1.f);
-                    float cx = qy * vc[2] - qz * vc[1];
-                    float cy = qz * vc[0] - qx * vc[2];
-                    float cz = qx * vc[1] - qy * vc[0];
+                    LUA_VECTOR_TYPE cx = qy * vc[2] - qz * vc[1];
+                    LUA_VECTOR_TYPE cy = qz * vc[0] - qx * vc[2];
+                    LUA_VECTOR_TYPE cz = qx * vc[1] - qy * vc[0];
 
                     setvvalue(
                         L,
                         ra,
-                        float(vc[0] + 2.f * (qy * (cz + qw * vc[2]) - qz * (cy + qw * vc[1]))),
-                        float(vc[1] + 2.f * (qz * (cx + qw * vc[0]) - qx * (cz + qw * vc[2]))),
-                        float(vc[2] + 2.f * (qx * (cy + qw * vc[1]) - qy * (cx + qw * vc[0]))),
+                        LUA_VECTOR_TYPE(vc[0] + 2.f * (qy * (cz + qw * vc[2]) - qz * (cy + qw * vc[1]))),
+                        LUA_VECTOR_TYPE(vc[1] + 2.f * (qz * (cx + qw * vc[0]) - qx * (cz + qw * vc[2]))),
+                        LUA_VECTOR_TYPE(vc[2] + 2.f * (qx * (cy + qw * vc[1]) - qy * (cx + qw * vc[0]))),
                         0.f
                     );
                     VM_NEXT();
