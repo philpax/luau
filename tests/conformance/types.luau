@@ -5,6 +5,7 @@ local ignore =
 {
 	-- these are permanently ignored, as they are only exposed in tests
 	"_G.limitedstack",
+	"_G.maxcstack",
 	"_G.RTTI",
 	"_G.collectgarbage",
 	"_G.loadstring",
@@ -12,6 +13,10 @@ local ignore =
 	-- what follows is a set of mismatches that hopefully eventually will go down to 0
 	"_G.require", -- need to move to Roblox type defs
 	"_G.package", -- package doesn't have types yet
+
+	-- Four-component buffer vectors need Frontend vector-size configuration before they can have type definitions.
+	"_G.buffer.readvectorf32x4",
+	"_G.buffer.writevectorf32x4",
 }
 
 function verify(real, rtti, path)

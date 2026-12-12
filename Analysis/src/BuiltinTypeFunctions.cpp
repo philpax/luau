@@ -24,10 +24,6 @@ LUAU_DYNAMIC_FASTINTVARIABLE(LuauStepRefineRecursionLimit, 64)
 
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
-LUAU_FASTFLAGVARIABLE(LuauKeyofLexicographicOrdering)
-LUAU_FASTFLAGVARIABLE(LuauRefineNotNilWaitsForBlockedTarget)
-LUAU_FASTFLAGVARIABLE(LuauSetmetatableOverrides)
-LUAU_FLAGVERSION(LuauSetmetatableOverrides, 2)
 LUAU_FASTFLAG(LuauTraverseScopeToFunction)
 
 namespace Luau
@@ -131,8 +127,7 @@ static std::optional<TypePackId> solveFunctionCall(NotNull<TypeFunctionContext> 
         ctx->builtins, ctx->arena, ctx->normalizer, ctx->typeFunctionRuntime, ctx->scope, ctx->ice, ctx->limits, location
     );
 
-    DenseHashSet<TypeId> uniqueTypes;
-    OverloadResolution resolution = resolver->resolveOverload(fnTy, argsPack, location, NotNull{&uniqueTypes}, /* useFreeTypeBounds */ false);
+    OverloadResolution resolution = resolver->resolveOverload(fnTy, argsPack, location, /* useFreeTypeBounds */ false);
 
     if (resolution.ok.empty() && resolution.potentialOverloads.empty())
         return std::nullopt;
@@ -1301,27 +1296,24 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
             {
                 SimplifyResult result = simplifyIntersection(ctx->builtins, ctx->arena, target, discriminant);
 
-                if (FFlag::LuauRefineNotNilWaitsForBlockedTarget)
+                std::vector<TypeId> blocked;
+                for (TypeId ty : result.blockedTypes)
                 {
-                    std::vector<TypeId> blocked;
-                    for (TypeId ty : result.blockedTypes)
-                    {
-                        if (is<BlockedType, PendingExpansionType>(follow(ty)))
-                            blocked.push_back(ty);
-                    }
-
-                    if (auto ut = get<UnionType>(follow(target)))
-                    {
-                        for (TypeId option : ut)
-                        {
-                            if (isBlockedOrUnsolvedType(follow(option)))
-                                blocked.push_back(option);
-                        }
-                    }
-
-                    if (!blocked.empty())
-                        return {nullptr, std::move(blocked)};
+                    if (is<BlockedType, PendingExpansionType>(follow(ty)))
+                        blocked.push_back(ty);
                 }
+
+                if (auto ut = get<UnionType>(follow(target)))
+                {
+                    for (TypeId option : ut)
+                    {
+                        if (isBlockedOrUnsolvedType(follow(option)))
+                            blocked.push_back(option);
+                    }
+                }
+
+                if (!blocked.empty())
+                    return {nullptr, std::move(blocked)};
 
                 return {result.result, {}};
             }
@@ -1367,7 +1359,6 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
 
         std::vector<TypeId> blockedTypes;
 
-        // Iteration through an unordered map. Not good!
         for (const auto& [ty, _] : normIntersection->tyvars)
         {
             auto followed = follow(ty);
@@ -1765,8 +1756,8 @@ bool computeKeysOf(
                 res = res && computeKeysOf(*mmType, result, seen, isRaw, ctx);
         }
 
-        if (classTy->parent)
-            res = res && computeKeysOf(follow(*classTy->parent), result, seen, isRaw, ctx);
+        if (std::optional<TypeId> parent = FFlag::DebugLuauUserDefinedClasses ? getClassParent(classTy) : classTy->parent)
+            res = res && computeKeysOf(follow(*parent), result, seen, isRaw, ctx);
 
         return res;
     }
@@ -1899,35 +1890,21 @@ TypeFunctionReductionResult<TypeId> keyofFunctionImpl(
     // everything is validated, we need only construct our big union of singletons now!
     std::vector<TypeId> singletons;
 
-    if (FFlag::LuauKeyofLexicographicOrdering)
+    // but first, we'll sort it to keep the union at the end in lexicographic ordering
+    std::vector<std::string_view> sortedKeys;
+    sortedKeys.reserve(keys.size());
+
+    for (const auto& key : keys)
     {
-        // but first, we'll sort it to keep the union at the end in lexicographic ordering
-        std::vector<std::string_view> sortedKeys;
-        sortedKeys.reserve(keys.size());
-
-        for (const auto& key : keys)
-        {
-            if (key)
-                sortedKeys.emplace_back(*key);
-        }
-
-
-        std::stable_sort(sortedKeys.begin(), sortedKeys.end());
-        singletons.reserve(sortedKeys.size());
-
-        for (const auto& key : sortedKeys)
-            singletons.push_back(ctx->arena->addType(SingletonType{StringSingleton{std::string{key.data(), key.size()}}}));
+        if (key)
+            sortedKeys.emplace_back(*key);
     }
-    else
-    {
-        singletons.reserve(keys.size());
 
-        for (const auto& key : keys)
-        {
-            if (key)
-                singletons.push_back(ctx->arena->addType(SingletonType{StringSingleton{*key}}));
-        }
-    }
+    std::stable_sort(sortedKeys.begin(), sortedKeys.end());
+    singletons.reserve(sortedKeys.size());
+
+    for (const auto& key : sortedKeys)
+        singletons.push_back(ctx->arena->addType(SingletonType{StringSingleton{std::string{key.data(), key.size()}}}));
 
     // If there's only one entry, we don't need a UnionType.
     // We can take straight take it from the first entry
@@ -2218,7 +2195,7 @@ TypeFunctionReductionResult<TypeId> indexFunctionImpl(
                 if (searchPropsAndIndexer(ty, externTy->props, externTy->indexer, properties, ctx))
                     continue; // Indexer was found in this class, so we can move on to the next
 
-                auto parent = externTy->parent;
+                auto parent = FFlag::DebugLuauUserDefinedClasses ? getClassParent(externTy) : externTy->parent;
                 bool foundInParent = false;
                 while (parent && !foundInParent)
                 {
@@ -2364,13 +2341,10 @@ TypeFunctionReductionResult<TypeId> setmetatableTypeFunction(
         if (metatableMetamethod)
             return {std::nullopt, Reduction::Erroneous, {}, {}};
 
-        if (FFlag::LuauSetmetatableOverrides)
-        {
-            // If there's already a metatable here then grab the underlying
-            // table instead.
-            if (auto mt = get<MetatableType>(table))
-                table = mt->table;
-        }
+        // If there's already a metatable here then grab the underlying
+        // table instead.
+        if (auto mt = get<MetatableType>(table))
+            table = mt->table;
 
         TypeId withMetatable = ctx->arena->addType(MetatableType{table, metatableTy});
 
@@ -2391,13 +2365,10 @@ TypeFunctionReductionResult<TypeId> setmetatableTypeFunction(
         if (metatableMetamethod)
             return {std::nullopt, Reduction::Erroneous, {}, {}};
 
-        if (FFlag::LuauSetmetatableOverrides)
-        {
-            // If there's already a metatable here then grab the underlying
-            // table instead.
-            if (auto mt = get<MetatableType>(componentTy))
-                componentTy = mt->table;
-        }
+        // If there's already a metatable here then grab the underlying
+        // table instead.
+        if (auto mt = get<MetatableType>(componentTy))
+            componentTy = mt->table;
 
         TypeId withMetatable = ctx->arena->addType(MetatableType{componentTy, metatableTy});
         SimplifyResult simplified = simplifyUnion(ctx->builtins, ctx->arena, result, withMetatable);

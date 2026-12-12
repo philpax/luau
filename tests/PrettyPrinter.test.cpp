@@ -9,9 +9,10 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(LuauExportValueSyntax)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuauNoInline)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
+LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 
 using namespace Luau;
 
@@ -100,6 +101,58 @@ TEST_CASE("if_local")
 
     const std::string chain = R"(if ready then start() elseif local hit = raycast() then use(hit) end)";
     CHECK_EQ(chain, prettyPrint(chain).code);
+}
+
+TEST_CASE("while_local")
+{
+    ScopedFastFlag sff{FFlag::LuauExperimentalWhileLocalSyntax, true};
+
+    const std::string local = R"(while local item = next() do process(item) end)";
+    CHECK_EQ(local, prettyPrint(local).code);
+}
+
+TEST_CASE("while_local_preserves_interior_spacing")
+{
+    ScopedFastFlag sff{FFlag::LuauExperimentalWhileLocalSyntax, true};
+
+    const std::string spaced = R"(while     local   item   =   next() do process(item) end)";
+    CHECK_EQ(spaced, prettyPrint(spaced).code);
+}
+
+TEST_CASE("while_local_type_annotation")
+{
+    ScopedFastFlag sff{FFlag::LuauExperimentalWhileLocalSyntax, true};
+
+    const std::string typed = R"(while local res : string = foo() do print(res) end)";
+    CHECK_EQ(typed, prettyPrint(typed, {}, /* withTypes */ true).code);
+
+    const std::string stripped = prettyPrint(typed).code;
+    CHECK(stripped.find("string") == std::string::npos);
+    CHECK(stripped.find("foo()") != std::string::npos);
+}
+
+TEST_CASE("while_local_without_annotation_with_types")
+{
+    ScopedFastFlag sff{FFlag::LuauExperimentalWhileLocalSyntax, true};
+
+    const std::string local = R"(while local item = next() do process(item) end)";
+    CHECK_EQ(local, prettyPrint(local, {}, /* withTypes */ true).code);
+}
+
+TEST_CASE("while_const")
+{
+    ScopedFastFlag sff{FFlag::LuauExperimentalWhileLocalSyntax, true};
+
+    const std::string konst = R"(while const item = next() do process(item) end)";
+    CHECK_EQ(konst, prettyPrint(konst).code);
+}
+
+TEST_CASE("while_const_type_annotation")
+{
+    ScopedFastFlag sff{FFlag::LuauExperimentalWhileLocalSyntax, true};
+
+    const std::string typed = R"(while const res : string = foo() do print(res) end)";
+    CHECK_EQ(typed, prettyPrint(typed, {}, /* withTypes */ true).code);
 }
 
 TEST_CASE("if_local_preserves_interior_spacing")
@@ -2329,6 +2382,25 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+TEST_CASE("class_with_private_members")
+{
+    ScopedFastFlag fflag{FFlag::DebugLuauUserDefinedClasses, true};
+
+    std::string code = R"(
+class Point
+    private _x: number
+    public y: number
+    private function _mag(self)
+        return self._x
+    end
+    public function getMag(self)
+        return self:_mag()
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_CASE("prettyPrint_function_attributes")
 {
     ScopedFastFlag sff{FFlag::LuauExportValueSyntax, true};
@@ -2373,9 +2445,9 @@ TEST_CASE("prettyPrint_function_attributes")
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
     {
-        ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
+        ScopedFastFlag noInline{FFlag::LuauNoInline, true};
         code = R"(
-        @debugnoinline
+        @noinline
         local function t() end
         )";
         CHECK_EQ(code, prettyPrint(code, {}, true).code);

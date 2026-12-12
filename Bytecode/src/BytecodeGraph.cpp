@@ -6,8 +6,8 @@
 #include "BytecodeGraphSerializer.h"
 
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
-LUAU_FASTFLAG(LuauCostModel)
-LUAU_FASTFLAG(LuauCompileRefactorFeedback)
+LUAU_FASTFLAGVARIABLE(LuauInlinerNamecallSelfFromMove)
+LUAU_FASTFLAGVARIABLE(LuauBytecodeLoadbSkip)
 
 namespace Luau
 {
@@ -60,8 +60,8 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
 
     // store pointer to bytecode
     int32_t codesize = readVarInt(data, offset);
-    const Instruction* code = reinterpret_cast<const Instruction*>(data + offset);
-
+    std::unique_ptr<Instruction[]> code = std::make_unique<Instruction[]>(codesize);
+    memcpy(code.get(), data + offset, codesize * sizeof(Instruction));
     offset += codesize * sizeof(Instruction);
 
     // read constants
@@ -165,15 +165,6 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
             break;
         }
 
-        case LBC_CONSTANT_INTEGER:
-        {
-            fn.constants[i].kind = BcVmConstKind::Integer;
-            bool isNegative = read<uint8_t>(data, offset);
-            uint64_t magnitude = readVarInt64(data, offset);
-            fn.constants[i].valueInteger = isNegative ? (int64_t)(~magnitude + 1) : (int64_t)magnitude;
-            break;
-        }
-
         case LBC_CONSTANT_CLASS_SHAPE:
         {
             LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
@@ -184,8 +175,11 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
             BytecodeBuilder::ClassShape shape;
             shape.className = readVarInt(data, offset);
 
-            uint32_t numProps = readVarInt(data, offset);
-            uint32_t numMethods = readVarInt(data, offset);
+            shape.numPrivateInstanceProps = read<uint8_t>(data, offset);
+            shape.numPrivateStaticProps = read<uint8_t>(data, offset);
+
+            uint32_t numProps = readVarInt(data, offset) - shape.numPrivateInstanceProps;
+            uint32_t numMethods = readVarInt(data, offset) - shape.numPrivateStaticProps;
 
             shape.propertyNames.reserve(numProps);
             shape.methodNames.reserve(numMethods);
@@ -299,15 +293,12 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
         }
     }
 
-    if (FFlag::LuauCostModel)
-    {
-        if ((fn.flags & LPF_INLINABLE) != 0)
-            readVarInt64(data, offset);
-    }
+    if ((fn.flags & LPF_INLINABLE) != 0)
+        readVarInt64(data, offset);
 
     std::vector<uint32_t> insnsPC;
     BytecodeGraphParser<BcVmConst> graphParser(fn);
-    if (!graphParser.rebuildGraph(code, codesize, lines, insnsPC))
+    if (!graphParser.rebuildGraph(code.get(), codesize, lines, insnsPC))
         return {};
 
     for (BcFeedbackSlot& slot : fn.feedbackSlots)
@@ -410,10 +401,6 @@ std::string toFunctionBytecode(BytecodeBuilder& bcb, CompTimeBcFunction& fn)
             consts.push_back(bcb.addConstantClosure(c.valueClosure));
             break;
 
-        case BcVmConstKind::Integer:
-            consts.push_back(bcb.addConstantInteger(c.valueInteger));
-            break;
-
         case BcVmConstKind::ClassShape:
         {
             LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
@@ -440,10 +427,7 @@ std::string toFunctionBytecode(BytecodeBuilder& bcb, CompTimeBcFunction& fn)
             LUAU_ASSERT(slot.callTarget.inst < insnsPC.size());
             LUAU_ASSERT(insnsPC[slot.callTarget.inst] != ~0u);
 
-            if (FFlag::LuauCompileRefactorFeedback || FFlag::DebugLuauUserDefinedClasses)
-                slotId = bcb.addCallTargetSlot(insnsPC[slot.callTarget.inst]);
-            else
-                slotId = bcb.addFbSlot_DEPRECATED(LFT_CALLTARGET, insnsPC[slot.callTarget.inst]);
+            slotId = bcb.addCallTargetSlot(insnsPC[slot.callTarget.inst]);
         }
         else if (slot.kind == LFT_CONSTRUCT)
         {

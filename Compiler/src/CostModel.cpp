@@ -10,6 +10,9 @@
 
 #include <limits.h>
 
+LUAU_FASTFLAG(LuauCompileConstantRecordFix)
+LUAU_FASTFLAGVARIABLE(LuauCompileConstantModelIife)
+
 namespace Luau
 {
 namespace Compile
@@ -112,15 +115,23 @@ struct CostVisitor : AstVisitor
 
     Cost model(AstExpr* node)
     {
-        if (const Constant* c = constants.find(node))
-            return Cost(0, Cost::kLiteral);
+        if (FFlag::LuauCompileConstantRecordFix)
+        {
+            if (const Constant* constant = constants.find(node); constant && constant->type != Constant::Type_Unknown)
+                return Cost(0, Cost::kLiteral);
+        }
+        else
+        {
+            if (constants.contains(node))
+                return Cost(0, Cost::kLiteral);
+        }
 
         if (AstExprGroup* expr = node->as<AstExprGroup>())
         {
             return model(expr->expr);
         }
         else if (node->is<AstExprConstantNil>() || node->is<AstExprConstantBool>() || node->is<AstExprConstantNumber>() ||
-                 node->is<AstExprConstantString>() || node->is<AstExprConstantInteger>())
+                 node->is<AstExprConstantString>())
         {
             return Cost(0, Cost::kLiteral);
         }
@@ -158,6 +169,17 @@ struct CostVisitor : AstVisitor
                 cost += ac.model == 0 && !builtinShort ? Cost(1) : ac;
             }
 
+            if (FFlag::LuauCompileConstantModelIife)
+            {
+                // IIFE are force-inlined, so we need to include their cost into the caller
+                if (AstExprFunction* func = unwrapExprOfType<AstExprFunction>(expr->func))
+                {
+                    CostVisitor inner{builtins, constants};
+                    func->body->visit(&inner);
+                    cost += inner.result;
+                }
+            }
+
             return cost;
         }
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
@@ -168,7 +190,7 @@ struct CostVisitor : AstVisitor
         {
             return model(expr->expr) + model(expr->index) + 1;
         }
-        else if (AstExprFunction* expr = node->as<AstExprFunction>())
+        else if (node->is<AstExprFunction>())
         {
             return 10; // high baseline cost due to allocation
         }
@@ -290,6 +312,9 @@ struct CostVisitor : AstVisitor
     bool visit(AstStatWhile* node) override
     {
         Cost condition = model(node->condition);
+
+        if (node->conditionLocal && condition.constant != 0)
+            vars[node->conditionLocal] = condition.constant;
 
         loop(node->body, condition);
         return false;

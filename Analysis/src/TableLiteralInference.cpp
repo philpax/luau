@@ -17,9 +17,6 @@
 
 #include <cstdlib>
 
-LUAU_FASTFLAGVARIABLE(LuauBidirectionalInferenceBetterLambdaHandling)
-LUAU_FASTFLAG(LuauBidirectionalInferenceSetMetatable)
-
 namespace Luau
 {
 
@@ -71,36 +68,24 @@ struct FindFunctionTypeIn : IterativeTypeVisitor
         // the user may be in nonstrict mode.
         //
         // On top of that we have to do a bunch of `int` casting here.
-        if (FFlag::LuauBidirectionalInferenceBetterLambdaHandling)
+        if (candidate == nullptr)
         {
-            if (candidate == nullptr)
-            {
-                candidate = get<FunctionType>(ty);
-                ambiguous = false;
-                return false;
-            }
-
-            int candidateDistance = std::abs(int(size(candidate->argTypes)) - numberOfLambdaParameters);
-            int thisDistance = std::abs(int(size(ftv.argTypes)) - numberOfLambdaParameters);
-
-            if (thisDistance < candidateDistance)
-            {
-                candidate = get<FunctionType>(ty);
-                ambiguous = false;
-            }
-            else if (thisDistance == candidateDistance)
-            {
-                ambiguous = true;
-            }
+            candidate = get<FunctionType>(ty);
+            ambiguous = false;
+            return false;
         }
-        else
+
+        int candidateDistance = std::abs(int(size(candidate->argTypes)) - numberOfLambdaParameters);
+        int thisDistance = std::abs(int(size(ftv.argTypes)) - numberOfLambdaParameters);
+
+        if (thisDistance < candidateDistance)
         {
-            if (candidate == nullptr ||
-                std::abs(int(size(candidate->argTypes)) - numberOfLambdaParameters) > std::abs(int(size(ftv.argTypes)) - numberOfLambdaParameters))
-            {
-                candidate = get<FunctionType>(ty);
-                return false;
-            }
+            candidate = get<FunctionType>(ty);
+            ambiguous = false;
+        }
+        else if (thisDistance == candidateDistance)
+        {
+            ambiguous = true;
         }
         return false;
     }
@@ -113,11 +98,8 @@ struct FindFunctionTypeIn : IterativeTypeVisitor
  */
 bool isCheckableExpr(const AstExpr* expr)
 {
-    if (FFlag::LuauBidirectionalInferenceSetMetatable)
-    {
-        if (const AstExprCall* call = expr->as<AstExprCall>(); call && matchSetMetatable(*call))
-            return true;
-    }
+    if (const AstExprCall* call = expr->as<AstExprCall>(); call && matchSetMetatable(*call))
+        return true;
 
     return isLiteral(expr) || expr->is<AstExprGroup>() || expr->is<AstExprIfElse>();
 }
@@ -221,18 +203,15 @@ struct BidirectionalTypePusher
             return exprType;
         }
 
-        if (FFlag::LuauBidirectionalInferenceSetMetatable)
+        if (const AstExprCall* call = expr->as<AstExprCall>(); call && matchSetMetatable(*call))
         {
-            if (const AstExprCall* call = expr->as<AstExprCall>(); call && matchSetMetatable(*call))
+            if (const MetatableType* expectedMetatable = get<MetatableType>(expectedType))
             {
-                if (const MetatableType* expectedMetatable = get<MetatableType>(expectedType))
-                {
-                    pushType(expectedMetatable->table, call->args.data[0]);
-                    pushType(expectedMetatable->metatable, call->args.data[1]);
-                }
-
-                return exprType;
+                pushType(expectedMetatable->table, call->args.data[0]);
+                pushType(expectedMetatable->metatable, call->args.data[1]);
             }
+
+            return exprType;
         }
 
         if (expr->is<AstExprConstantString>() || expr->is<AstExprConstantNumber>() || expr->is<AstExprConstantBool>() ||
@@ -299,21 +278,12 @@ struct BidirectionalTypePusher
                 }
 
 
-                if (FFlag::LuauBidirectionalInferenceBetterLambdaHandling)
-                {
-                    // When multiple union arms have the same arg count, it's
-                    // ambiguous. Don't bind the return type so the solver can infer
-                    // it from the body.
-                    if (!ffti.ambiguous && !exprLambda->returnAnnotation && get<FreeTypePack>(follow(lambdaTy->retTypes)) &&
-                        !containsGeneric(expectedLambdaTy->retTypes, NotNull{genericTypesAndPacks}))
-                        solver->bind(NotNull{constraint}, lambdaTy->retTypes, expectedLambdaTy->retTypes);
-                }
-                else
-                {
-                    if (!exprLambda->returnAnnotation && get<FreeTypePack>(follow(lambdaTy->retTypes)) &&
-                        !containsGeneric(expectedLambdaTy->retTypes, NotNull{genericTypesAndPacks}))
-                        solver->bind(NotNull{constraint}, lambdaTy->retTypes, expectedLambdaTy->retTypes);
-                }
+                // When multiple union arms have the same arg count, it's
+                // ambiguous. Don't bind the return type so the solver can infer
+                // it from the body.
+                if (!ffti.ambiguous && !exprLambda->returnAnnotation && get<FreeTypePack>(follow(lambdaTy->retTypes)) &&
+                    !containsGeneric(expectedLambdaTy->retTypes, NotNull{genericTypesAndPacks}))
+                    solver->bind(NotNull{constraint}, lambdaTy->retTypes, expectedLambdaTy->retTypes);
             }
         }
 

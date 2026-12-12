@@ -3,6 +3,7 @@
 
 #include "Luau/NotNull.h"
 #include "Luau/DenseHash.h"
+#include "Luau/OrderedDenseHashMap.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeIds.h"
 #include "Luau/UnifierSharedState.h"
@@ -166,7 +167,7 @@ struct NormalizedFunctionType
 // * X is either a free type, a generic or a blocked type.
 // * T is a normalized type.
 struct NormalizedType;
-using NormalizedTyvars = std::unordered_map<TypeId, std::unique_ptr<NormalizedType>>;
+using NormalizedTyvars = OrderedDenseHashMap<TypeId, std::unique_ptr<NormalizedType>>;
 
 // Operations provided by `Normalizer` can have ternary results:
 //   1. The operation returned true.
@@ -213,10 +214,6 @@ struct NormalizedType
     // The number part of the type.
     // This type is either never or number.
     TypeId numbers;
-
-    // The integer part of the type.
-    // This type is either never or integer.
-    TypeId integers;
 
     // The string part of the type.
     // This may be the `string` type, or a union of singletons.
@@ -268,6 +265,9 @@ struct NormalizedType
     /// Returns true if the type is a subtype of boolean(it could be a singleton). Behaves like Type::isBoolean()
     bool isSubtypeOfBooleans() const;
 
+    /// Returns true if the type is a subtype of `table`.
+    bool isSubtypeOfTable() const;
+
     /// Returns true if this type should result in error suppressing behavior.
     bool shouldSuppressErrors() const;
 
@@ -284,7 +284,6 @@ struct NormalizedType
     bool hasErrors() const;
     bool hasNils() const;
     bool hasNumbers() const;
-    bool hasIntegers() const;
     bool hasStrings() const;
     bool hasThreads() const;
     bool hasBuffers() const;
@@ -392,6 +391,8 @@ private:
     void subtractSingleton(NormalizedType& here, TypeId ty);
     NormalizationResult intersectNormalWithNegationTy(TypeId toNegate, NormalizedType& intersect);
 
+    NormalizationResult unionNormalWithNegationTy(NormalizedType& here, TypeId there);
+
     // ------- Normalizing intersections
     TypeId intersectionOfTops(TypeId here, TypeId there);
     TypeId intersectionOfBools(TypeId here, TypeId there);
@@ -401,7 +402,6 @@ private:
     void intersectStrings(NormalizedStringType& here, const NormalizedStringType& there);
     bool hasStringIndexer(const TableType* tt);
     std::optional<TypeId> intersectionOfTables(TypeId here, TypeId there, SeenTablePropPairs& seenTablePropPairs, DenseHashSet<TypeId>& seenSet);
-    std::optional<TypeId> DEPRECATED_intersectionOfTables(TypeId here, TypeId there, SeenTablePropPairs& seenTablePropPairs, DenseHashSet<TypeId>& seenSet);
     void intersectTablesWithTable(TypeIds& heres, TypeId there, SeenTablePropPairs& seenTablePropPairs, DenseHashSet<TypeId>& seenSetTypes);
     void intersectTables(TypeIds& heres, const TypeIds& theres);
     std::optional<TypeId> intersectionOfFunctions(TypeId here, TypeId there);

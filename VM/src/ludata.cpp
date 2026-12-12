@@ -7,10 +7,12 @@
 
 #include <string.h>
 
+#define MAXUSIZE (INT_MAX - sizeof(Udata))
+
 Udata* luaU_newudata(lua_State* L, size_t s, int tag)
 {
-    if (s > INT_MAX - sizeof(Udata))
-        luaM_toobig(L);
+    if (s > MAXUSIZE)
+        luaM_toobig(L, "userdata too big", MAXUSIZE);
     Udata* u = luaM_newgcoudata(L, Udata, sizeudata(s), L->activememcat, LUA_TUSERDATA, tag);
     luaC_init(L, u, LUA_TUSERDATA);
     u->len = int(s);
@@ -33,6 +35,7 @@ void luaU_freeudata(lua_State* L, Udata* u, lua_Page* page)
     // certain operations such as lua_getthreaddata are okay, but by and large this risks crashes on improper use
     if (dtor)
         dtor(L, u->data);
+
 
     luaM_freegco(L, u, sizeudata(u->len), u->memcat, page);
 }

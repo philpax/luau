@@ -12,6 +12,7 @@
 #include "Luau/TypePack.h"
 
 #include <algorithm>
+#include <optional>
 
 LUAU_FASTFLAG(LuauTraverseScopeToFunction)
 
@@ -23,24 +24,45 @@ bool inConditional(const TypeContext& context)
     return context == TypeContext::Condition;
 }
 
+namespace
+{
+
+struct OccursCheck : IterativeTypeVisitor
+{
+    TypeId needle;
+    bool found = false;
+
+    explicit OccursCheck(TypeId needle)
+        : IterativeTypeVisitor("OccursCheck", /* skipBoundTypes */ true)
+        , needle(needle)
+    {
+        LUAU_ASSERT((is<BlockedType, PendingExpansionType>(needle)));
+    }
+
+    bool visit(TypeId ty) override
+    {
+        found |= ty == needle;
+        return false;
+    }
+
+    bool visit(TypeId, const UnionType&) override
+    {
+        return true;
+    }
+
+    bool visit(TypeId, const IntersectionType&) override
+    {
+        return true;
+    }
+};
+
+} // namespace
+
 bool occursCheck(TypeId needle, TypeId haystack)
 {
-    LUAU_ASSERT(get<BlockedType>(needle) || get<PendingExpansionType>(needle));
-    haystack = follow(haystack);
-
-    auto checkHaystack = [needle](TypeId haystack)
-    {
-        return occursCheck(needle, haystack);
-    };
-
-    if (needle == haystack)
-        return true;
-    else if (auto ut = get<UnionType>(haystack))
-        return std::any_of(begin(ut), end(ut), checkHaystack);
-    else if (auto it = get<IntersectionType>(haystack))
-        return std::any_of(begin(it), end(it), checkHaystack);
-
-    return false;
+    OccursCheck oc{needle};
+    oc.run(haystack);
+    return oc.found;
 }
 
 std::optional<TypeId> findMetatableEntry(
@@ -1062,6 +1084,16 @@ OccursCheckResult occursCheck(TypePackId needle, TypePackId haystack)
     }
 
     return OccursCheckResult::Pass;
+}
+
+std::optional<Name> propInInheritanceChain(const ExternType* cls, const std::string& prop)
+{
+    for (; cls; cls = get<ExternType>(follow(cls->parent)))
+    {
+        if (cls->props.count(prop) != 0)
+            return cls->name;
+    }
+    return std::nullopt;
 }
 
 

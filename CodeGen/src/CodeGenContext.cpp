@@ -10,11 +10,15 @@
 #include "Luau/UnwindBuilder.h"
 #include "Luau/UnwindBuilderDwarf2.h"
 #include "Luau/UnwindBuilderWin.h"
+#include "Luau/StringUtils.h"
 
 #include "lapi.h"
+#include "ldo.h"
 #include "lfunc.h"
 #include "lgc.h"
+#include "lmem.h"
 #include "lstate.h"
+#include "ltable.h"
 
 #include <algorithm>
 
@@ -22,6 +26,8 @@
 
 LUAU_FASTINTVARIABLE(LuauCodeGenBlockSize, 4 * 1024 * 1024)
 LUAU_FASTINTVARIABLE(LuauCodeGenMaxTotalSize, 256 * 1024 * 1024)
+LUAU_FASTFLAGVARIABLE(LuauCodegenRuntimeFeedback)
+LUAU_FASTFLAGVARIABLE(LuauCodegenPromoExtras)
 
 namespace Luau
 {
@@ -50,6 +56,20 @@ uint32_t jitRngRandom(uint64_t& state)
 
 
 static const Instruction kCodeEntryInsn = LOP_NATIVECALL;
+
+// TODO: could be promoted to flags or compilation option fields
+
+// Number of counter hits after which the function might be rebuilt
+constexpr uint32_t kRebuildCounterHits = 10'000;
+
+// Number of counter hits after which the recorded register information is considered to be reliable
+constexpr uint32_t kReliableFeedbackHits = 2'000;
+
+// Maximum number of times a single function can be rebuilt
+constexpr uint32_t kMaxFunctionRebuilds = 5;
+
+// Number of VM hits after which we will natively compile if promoteVmFunctions is enabled
+constexpr uint32_t kNativeCompilationHitThreshold = 20'000;
 
 // From CodeGen.cpp
 static void* gPerfLogContext = nullptr;
@@ -109,6 +129,9 @@ static void logPerfFunctions(
         CODEGEN_ASSERT(protoIt != moduleProtos.end());
 
         logPerfFunction(*protoIt, uintptr_t(header.entryOffsetOrAddress), uint32_t(header.nativeCodeSize));
+
+        if (FFlag::LuauCodegenRuntimeFeedback)
+            ++protoIt;
     }
 }
 
@@ -155,6 +178,9 @@ template<bool Release, typename NativeProtosVector>
             proto->hotcount = 0;
 
         ++protosBound;
+
+        if (FFlag::LuauCodegenRuntimeFeedback)
+            ++protoIt;
     }
 
     return protosBound;
@@ -242,7 +268,12 @@ StandaloneCodeGenContext::StandaloneCodeGenContext(
     return {CodeGenCompilationResult::Success, protosBound};
 }
 
-void StandaloneCodeGenContext::onCloseState() noexcept
+VmCodeGenData& StandaloneCodeGenContext::getVmData(lua_State* L)
+{
+    return vmData;
+}
+
+void StandaloneCodeGenContext::onCloseState(lua_State* L) noexcept
 {
     // The StandaloneCodeGenContext is owned by the one VM that owns it, so when
     // that VM is destroyed, we destroy *this as well:
@@ -321,18 +352,37 @@ SharedCodeGenContext::SharedCodeGenContext(
     return {CodeGenCompilationResult::Success, protosBound};
 }
 
-void SharedCodeGenContext::onCloseState() noexcept
+VmCodeGenData& SharedCodeGenContext::getVmData(lua_State* L)
 {
-    // The lifetime of the SharedCodeGenContext is managed separately from the
-    // VMs that use it.  When a VM is destroyed, we don't need to do anything
-    // here.
+    CODEGEN_ASSERT(L == L->global->mainthread);
+
+    std::unique_lock lock{vmDataMutex};
+    std::unique_ptr<VmCodeGenData>& data = vmData[L];
+
+    if (!data)
+        data = std::make_unique<VmCodeGenData>();
+
+    return *data;
+}
+
+void SharedCodeGenContext::onCloseState(lua_State* L) noexcept
+{
+    CODEGEN_ASSERT(L == L->global->mainthread);
+
+    if (FFlag::LuauCodegenRuntimeFeedback)
+    {
+        // The lifetime of the SharedCodeGenContext is managed separately from the VMs that use it
+        // When a VM is destroyed, only its runtime build data is removed
+        std::unique_lock lock{vmDataMutex};
+
+        vmData.erase(L);
+    }
 }
 
 void SharedCodeGenContext::onDestroyFunction(void* execdata) noexcept
 {
     getNativeProtoExecDataHeader(static_cast<const uint32_t*>(execdata)).nativeModule->release();
 }
-
 
 [[nodiscard]] UniqueSharedCodeGenContext createSharedCodeGenContext()
 {
@@ -379,13 +429,29 @@ void SharedCodeGenContextDeleter::operator()(const SharedCodeGenContext* codeGen
 
 static void onCloseState(lua_State* L)
 {
-    getCodeGenContext(L)->onCloseState();
+    CODEGEN_ASSERT(L == L->global->mainthread);
+    getCodeGenContext(L)->onCloseState(L);
     L->global->ecb = lua_ExecutionCallbacks{};
 }
 
 static void onDestroyFunction(lua_State* L, Proto* proto)
 {
-    getCodeGenContext(L)->onDestroyFunction(proto->execdata);
+    if (FFlag::LuauCodegenRuntimeFeedback)
+    {
+        BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+        VmCodeGenData& vmData = codeGenContext->getVmData(L->global->mainthread);
+
+        // If latest function is destroyed, clear its build history
+        if (proto->funid != 0 && proto->optimized == nullptr)
+            vmData.buildHistory.erase(proto->funid);
+
+        codeGenContext->onDestroyFunction(proto->execdata);
+    }
+    else
+    {
+        getCodeGenContext(L)->onDestroyFunction(proto->execdata);
+    }
+
     proto->execdata = nullptr;
     proto->exectarget = 0;
     proto->codeentry = proto->code;
@@ -437,6 +503,576 @@ static char* getCounterData(lua_State* L, Proto* proto, size_t* count)
     return reinterpret_cast<char*>(static_cast<uint32_t*>(proto->execdata) + proto->sizecode);
 }
 
+struct NativeCounter
+{
+    uint32_t kind; // CodeGenCounter
+    uint32_t pcpos;
+    uint32_t hits;
+    uint32_t data;
+};
+static_assert(sizeof(NativeCounter) == 4 * sizeof(uint32_t));
+
+inline NativeCounter* getNativeCounters(Proto* proto, unsigned& count)
+{
+    const NativeProtoExecDataHeader& header = getNativeProtoExecDataHeader(static_cast<const uint32_t*>(proto->execdata));
+
+    count = header.extraDataCount / 4;
+    return reinterpret_cast<NativeCounter*>(static_cast<uint32_t*>(proto->execdata) + proto->sizecode);
+}
+
+static bool matchesExpectedTag(uint32_t data)
+{
+    uint32_t expectedTag = data >> 24;
+    uint32_t tagMask = data & 0xffff;
+
+    return expectedTag != 0 && tagMask == (1u << (expectedTag - 1));
+}
+
+static bool hasUserdataRecorded(uint32_t data)
+{
+    return (data >> 24) != 0;
+}
+
+static uint8_t getFirstUserdata(uint32_t data)
+{
+    return uint8_t((data >> 24) - 1); // Tag is stored with +1 to recognize unset tag
+}
+
+static bool isUserdataPolymorphic(uint32_t data)
+{
+    return (data & 1) == 1;
+}
+
+static bool counterSignalsRebuild(CodeGenCounter kind, uint32_t data)
+{
+    if (kind == CodeGenCounter::VmRegTagMismatch)
+        return !matchesExpectedTag(data);
+
+    if (kind == CodeGenCounter::VmRegUserdataTag)
+        return hasUserdataRecorded(data);
+
+    return false;
+}
+
+static void examineFunction(lua_State* L, Proto* proto)
+{
+    // Fast exit if target function never executed
+    if (proto->execcount == 0)
+        return;
+
+    if ((proto->execflags & PEF_DEBUGLOCKED) != 0 || proto->optimized != nullptr || proto->funid == 0)
+    {
+        proto->execflags |= PEF_EXECLOCKED;
+        return;
+    }
+
+    BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+    VmCodeGenData& vmData = codeGenContext->getVmData(L->global->mainthread);
+
+    if (!vmData.runtimeRebuildEnabled)
+    {
+        proto->execflags |= PEF_EXECLOCKED;
+        return;
+    }
+
+    // If function is not native, we check if VM promotion is enabled and we reached the threshold
+    if (proto->execdata == nullptr)
+    {
+        if (vmData.promoteVmFunctions)
+        {
+            if (proto->execcount >= kNativeCompilationHitThreshold)
+                vmData.protosToRebuild.insert(proto);
+        }
+        else
+        {
+            proto->execflags |= PEF_EXECLOCKED;
+        }
+
+        return;
+    }
+
+    unsigned counterCount = 0;
+    NativeCounter* counters = getNativeCounters(proto, counterCount);
+
+    // If function compilation didn't get any counters, there is no need to examine it any more
+    if (counterCount == 0)
+    {
+        proto->execflags |= PEF_EXECLOCKED;
+        return;
+    }
+
+    for (size_t i = 0; i < counterCount; i++)
+    {
+        NativeCounter& counter = counters[i];
+        CodeGenCounter kind = CodeGenCounter(counter.kind);
+
+        if (counter.hits >= kRebuildCounterHits && counterSignalsRebuild(kind, counter.data))
+        {
+            vmData.protosToRebuild.insert(proto);
+            break; // one rebuild signal is enough for a whole Proto
+        }
+    }
+}
+
+template<typename T>
+static T* findRecordedInfo(std::vector<T>& items, uint32_t pcpos, uint8_t reg)
+{
+    auto it = std::find_if(
+        items.begin(),
+        items.end(),
+        [&](const T& item)
+        {
+            return item.pcpos == pcpos && item.reg == reg;
+        }
+    );
+
+    return it != items.end() ? &*it : nullptr;
+}
+
+// Adds info recorded at runtime into the overall function history
+static void mergeRecordedInfo(FunctionBuildHistory& history, Proto* proto)
+{
+    unsigned counterCount = 0;
+    NativeCounter* counters = getNativeCounters(proto, counterCount);
+
+    for (size_t i = 0; i < counterCount; i++)
+    {
+        NativeCounter& counter = counters[i];
+        CodeGenCounter kind = CodeGenCounter(counter.kind);
+
+        if (counter.hits <= kReliableFeedbackHits)
+            continue;
+
+        uint8_t vmReg = uint8_t(counter.data >> 16);
+
+        switch (kind)
+        {
+        case CodeGenCounter::VmRegTagMismatch:
+        {
+            uint16_t tagMask = uint16_t(counter.data & 0xffff);
+
+            if (tagMask == 0 || matchesExpectedTag(counter.data))
+                break;
+
+            if (RecordedRegTags* item = findRecordedInfo(history.recordedTags, counter.pcpos, vmReg))
+            {
+                item->tagMask |= tagMask;
+                item->hits += counter.hits;
+            }
+            else
+            {
+                history.recordedTags.push_back({counter.pcpos, vmReg, tagMask, counter.hits});
+            }
+            break;
+        }
+        case CodeGenCounter::VmRegUserdataTag:
+        {
+            if ((counter.data >> 24) == 0)
+                break;
+
+            uint8_t tag = getFirstUserdata(counter.data);
+            bool polymorphic = isUserdataPolymorphic(counter.data);
+
+            if (RecordedUserdataTag* item = findRecordedInfo(history.recordedUserdataTags, counter.pcpos, vmReg))
+            {
+                item->polymorphic |= polymorphic || item->tag != tag;
+                item->hits += counter.hits;
+            }
+            else
+            {
+                history.recordedUserdataTags.push_back({counter.pcpos, vmReg, tag, polymorphic, counter.hits});
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+// Clears the counters to get a fresh runtime recording and stop hitting the same function until new data is gathered
+static void resetRecordedCounters(Proto* proto)
+{
+    unsigned counterCount = 0;
+    NativeCounter* counters = getNativeCounters(proto, counterCount);
+
+    for (size_t i = 0; i < counterCount; i++)
+    {
+        NativeCounter& counter = counters[i];
+
+        switch (CodeGenCounter(counter.kind))
+        {
+        case CodeGenCounter::VmRegTagMismatch:
+            counter.hits = 0;
+            counter.data &= ~0xffffu; // Keep the expected tag and the VM register, clear the tag mask
+            break;
+        case CodeGenCounter::VmRegUserdataTag:
+            counter.hits = 0;
+            counter.data &= 0xff0000u; // Keep the VM register, clear the tag and flags
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static uint8_t getUserdataTagBytecodeType(lua_State* L, uint8_t tag)
+{
+    if (tag >= LUA_UTAG_LIMIT || L->global->ecb.gettypemapping == nullptr)
+        return LBC_TYPE_ANY;
+
+    LuaTable* mt = L->global->udatamt[tag];
+
+    if (mt == nullptr)
+        return LBC_TYPE_ANY;
+
+    const TValue* name = luaH_getstr(mt, L->global->tmname[TM_TYPE]);
+
+    if (!ttisstring(name))
+        return LBC_TYPE_ANY;
+
+    uint8_t type = L->global->ecb.gettypemapping(L, svalue(name), tsvalue(name)->len);
+
+    return isCustomUserdataBytecodeType(type) ? type : LBC_TYPE_ANY;
+}
+
+static const char* getUserdataName(lua_State* L, uint8_t tag)
+{
+    if (tag == LUA_UTAG_LIMIT + 1)
+        return "proxy";
+
+    if (tag >= LUA_UTAG_LIMIT)
+        return "invalid tag";
+
+    LuaTable* mt = L->global->udatamt[tag];
+
+    if (mt == nullptr)
+        return "no name assigned";
+
+    const TValue* name = luaH_getstr(mt, L->global->tmname[TM_TYPE]);
+
+    if (!ttisstring(name))
+        return "invalid name";
+
+    return svalue(name);
+}
+
+// Converts aggregated recorded history into bytecode feedback usable at translation time
+static void computeFeedback(lua_State* L, const FunctionBuildHistory& history, BytecodeFeedback& feedback)
+{
+    for (const RecordedRegTags& item : history.recordedTags)
+    {
+        // Polymorphic sites cannot be specialized for a single tag
+        if ((item.tagMask & (item.tagMask - 1)) != 0)
+            continue;
+
+        uint8_t tag = 0;
+        while ((item.tagMask & (1u << tag)) == 0)
+            tag++;
+
+        feedback.tags.push_back({item.pcpos, item.reg, tag});
+    }
+
+    std::sort(
+        feedback.tags.begin(),
+        feedback.tags.end(),
+        [](const BytecodeTagFeedback& a, const BytecodeTagFeedback& b)
+        {
+            return a.pcpos != b.pcpos ? a.pcpos < b.pcpos : a.reg < b.reg;
+        }
+    );
+
+    for (const RecordedUserdataTag& item : history.recordedUserdataTags)
+    {
+        if (item.polymorphic)
+            feedback.userdataTypes.push_back({item.pcpos, item.reg, 0, LBC_TYPE_ANY});
+        else
+            feedback.userdataTypes.push_back({item.pcpos, item.reg, item.tag, getUserdataTagBytecodeType(L, item.tag)});
+    }
+
+    std::sort(
+        feedback.userdataTypes.begin(),
+        feedback.userdataTypes.end(),
+        [](const BytecodeUserdataFeedback& a, const BytecodeUserdataFeedback& b)
+        {
+            return a.pcpos != b.pcpos ? a.pcpos < b.pcpos : a.reg < b.reg;
+        }
+    );
+}
+
+[[nodiscard]] static CompilationResult compileProtos(
+    const std::optional<ModuleId>& moduleId,
+    lua_State* L,
+    BaseCodeGenContext* codeGenContext,
+    const std::vector<Proto*>& protos,
+    const CompilationOptions& options,
+    CompilationStats* stats,
+    const std::vector<BytecodeFeedback>* feedback
+);
+
+static void logEventSimple(VmCodeGenData& vmData, Proto* p, const char* message)
+{
+    const char* name = p->debugname ? getstr(p->debugname) : "<anonymous>";
+    std::string full =
+        FFlag::LuauCodegenPromoExtras ? format("%s:%d %s", name, p->linedefined, message) : format("%s:%d %s\n", name, p->linedefined, message);
+
+    vmData.options.runtimeBuildLog(vmData.options.runtimeBuildContext, full);
+}
+
+static void logEventFull(lua_State* L, VmCodeGenData& vmData, Proto* p, FunctionBuildHistory& history)
+{
+    const char* name = p->debugname ? getstr(p->debugname) : "<anonymous>";
+    std::string full = format("%s:%d rebuild %u/%u\n", name, p->linedefined, history.rebuildCount, kMaxFunctionRebuilds);
+
+    for (const auto& item : history.recordedTags)
+    {
+        formatAppend(full, "  line %d R%d tags={", luaG_getline(p, item.pcpos), item.reg);
+
+        bool comma = false;
+
+        for (int tag = 0; tag < LUA_T_COUNT; tag++)
+        {
+            if ((item.tagMask & (1 << tag)) == 0)
+                continue;
+
+            formatAppend(full, "%s%s", comma ? ", " : "", lua_typename(L, tag));
+            comma = true;
+        }
+
+        formatAppend(full, "} (%llu hits)\n", (unsigned long long)item.hits);
+    }
+
+    for (const auto& item : history.recordedUserdataTags)
+    {
+        int line = luaG_getline(p, item.pcpos);
+        unsigned long long hits = (unsigned long long)item.hits;
+
+        if (item.polymorphic)
+            full += format("  line %d R%d userdata tags polymorphic (%llu hits)\n", line, item.reg, hits);
+        else
+            full += format("  line %d R%d userdata tag %d (%s) (%llu hits)\n", line, item.reg, item.tag, getUserdataName(L, item.tag), hits);
+    }
+
+    vmData.options.runtimeBuildLog(vmData.options.runtimeBuildContext, full);
+}
+
+static void commitFunctions(lua_State* L)
+{
+    BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+
+    VmCodeGenData& vmData = codeGenContext->getVmData(L->global->mainthread);
+
+    // Interpreted functions are compiled in place, native functions are rebuilt into a copy
+    struct PendingBuild
+    {
+        Proto* proto = nullptr;
+        Proto* copy = nullptr;
+        uint32_t execCount = 0;
+    };
+
+    std::vector<PendingBuild> builds;
+    std::vector<Proto*> buildProtos;
+    std::vector<BytecodeFeedback> buildFeedback;
+
+    for (Proto* proto : vmData.protosToRebuild)
+    {
+        CODEGEN_ASSERT(proto->funid != 0);
+
+        // Rechecking failure conditions since the time function was examined
+        if ((proto->execflags & PEF_DEBUGLOCKED) != 0 || proto->optimized != nullptr)
+        {
+            proto->execflags |= PEF_EXECLOCKED;
+            continue;
+        }
+
+        // Promote VM function to native
+        if (proto->execdata == nullptr)
+        {
+            builds.push_back({proto, nullptr, proto->execcount});
+            buildProtos.push_back(proto);
+            buildFeedback.emplace_back();
+            proto->execcount = 0;
+
+            if (FFlag::LuauCodegenPromoExtras && vmData.options.runtimeBuildLog)
+                logEventSimple(vmData, proto, "promoting to native");
+            continue;
+        }
+
+        FunctionBuildHistory& history = vmData.buildHistory[proto->funid];
+
+        // Initial history setup
+        if (history.sizecode == 0)
+            history.sizecode = proto->sizecode;
+
+        // Reset history if it was recorded for a different form of the function
+        if (history.sizecode != proto->sizecode)
+        {
+            if (vmData.options.runtimeBuildLog)
+                logEventSimple(vmData, proto, "code size changed, resetting runtime feedback history");
+
+            history.sizecode = proto->sizecode;
+            history.recordedTags.clear();
+            history.recordedUserdataTags.clear();
+            history.lastFeedback = {};
+        }
+
+        mergeRecordedInfo(history, proto);
+        resetRecordedCounters(proto);
+
+        BytecodeFeedback feedback;
+        computeFeedback(L, history, feedback);
+
+        // Rebuilding with the same feedback would produce the same code
+        if (feedback == history.lastFeedback)
+            continue;
+
+        // Increase rebuild count immediately so that any errors in the process below don't skip an increment
+        ++history.rebuildCount;
+
+        if (vmData.options.runtimeBuildLog)
+            logEventFull(L, vmData, proto, history);
+
+        if (history.rebuildCount >= kMaxFunctionRebuilds)
+        {
+            proto->execflags |= PEF_EXECLOCKED;
+            vmData.buildHistory.erase(proto->funid);
+        }
+
+        // Create a copy of the Proto so that already executing functions keep running old code
+        struct CopyContext
+        {
+            Proto* source = nullptr;
+            Proto* copy = nullptr;
+
+            static void run(lua_State* L, void* ud)
+            {
+                CopyContext* ctx = static_cast<CopyContext*>(ud);
+                ctx->copy = luaF_cloneproto(L, ctx->source);
+            }
+        } ctx = {proto};
+
+        int status = luaD_rawrunprotected(L, &CopyContext::run, &ctx);
+        CODEGEN_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
+
+        if (status != LUA_OK)
+            continue;
+
+        builds.push_back({proto, ctx.copy, 0});
+        buildProtos.push_back(ctx.copy);
+        buildFeedback.push_back(std::move(feedback));
+    }
+
+    vmData.protosToRebuild.clear();
+
+    if (builds.empty())
+        return;
+
+    if (vmData.options.runtimeBuildLog)
+        vmData.options.runtimeBuildLog(vmData.options.runtimeBuildContext, format("building %d proto(s)", int(buildProtos.size())));
+
+    CompilationStats stats{};
+
+    if (FFlag::LuauCodegenPromoExtras)
+        stats.functionsTotal = uint32_t(buildProtos.size());
+
+    CompilationResult result = compileProtos({}, L, codeGenContext, buildProtos, vmData.options, &stats, &buildFeedback);
+
+    DenseHashSet<uint32_t> failedFunctions;
+
+    for (const ProtoCompilationFailure& failure : result.protoFailures)
+    {
+        switch (failure.result)
+        {
+        case CodeGenCompilationResult::CodeGenOverflowInstructionLimit:
+            // Instruction limit can be hit for the whole batch, so we recheck individual limit here
+            if (failure.irInstCount >= unsigned(FInt::CodegenHeuristicsInstructionLimit.value))
+                failedFunctions.insert(failure.funid);
+            break;
+        case CodeGenCompilationResult::CodeGenOverflowBlockLimit:
+        case CodeGenCompilationResult::CodeGenOverflowBlockInstructionLimit:
+        case CodeGenCompilationResult::CodeGenLoweringFailure:
+            failedFunctions.insert(failure.funid);
+            break;
+        default:
+            break;
+        }
+    }
+
+    for (const PendingBuild& build : builds)
+    {
+        // Finalization failure cannot be attributed to a specific function, so lock the entire batch
+        if (result.result == CodeGenCompilationResult::CodeGenAssemblerFinalizationFailure || failedFunctions.contains(build.proto->funid))
+        {
+            build.proto->execflags |= PEF_EXECLOCKED;
+            vmData.buildHistory.erase(build.proto->funid);
+
+            if (vmData.options.runtimeBuildLog)
+                logEventSimple(vmData, build.proto, "failed to compile");
+        }
+    }
+
+    if (vmData.options.runtimeBuildResult)
+        vmData.options.runtimeBuildResult(vmData.options.runtimeBuildContext, result, stats);
+
+    if (result.result != CodeGenCompilationResult::Success)
+    {
+        if (vmData.options.runtimeBuildLog)
+            vmData.options.runtimeBuildLog(vmData.options.runtimeBuildContext, format("batch failed to compile - status %d", int(result.result)));
+
+        return;
+    }
+
+    for (size_t i = 0; i < builds.size(); i++)
+    {
+        Proto* proto = builds[i].proto;
+        Proto* copy = builds[i].copy;
+
+        // Initial VM to native promotion is performed in place, so we don't need to switch Proto to the optimized version
+        if (copy == nullptr)
+            continue;
+
+        // This function failed to compile natively
+        if (copy->execdata == nullptr)
+            continue;
+
+        copy->deoptimized = proto;
+        proto->optimized = copy;
+        luaC_objbarrier(L, proto, copy);
+
+        // Only update history for the functions which haven't reached a limit
+        if ((proto->execflags & PEF_EXECLOCKED) == 0)
+        {
+            FunctionBuildHistory& history = vmData.buildHistory[proto->funid];
+            history.lastFeedback = std::move(buildFeedback[i]);
+        }
+    }
+}
+
+static void examineFunctionSafe(lua_State* L, Proto* proto) noexcept
+{
+    try
+    {
+        examineFunction(L, proto);
+    }
+    catch (const std::exception&)
+    {
+        // Function will be examined again later
+    }
+}
+
+static void commitFunctionsSafe(lua_State* L) noexcept
+{
+    try
+    {
+        commitFunctions(L);
+    }
+    catch (const std::exception&)
+    {
+        // Pending functions are dropped, they will be examined again when they reach the thresholds
+        getCodeGenContext(L)->getVmData(L->global->mainthread).protosToRebuild.clear();
+    }
+}
+
 static void initializeExecutionCallbacks(lua_State* L, BaseCodeGenContext* codeGenContext) noexcept
 {
     CODEGEN_ASSERT(codeGenContext != nullptr);
@@ -450,6 +1086,12 @@ static void initializeExecutionCallbacks(lua_State* L, BaseCodeGenContext* codeG
     ecb->disable = onDisable;
     ecb->getmemorysize = getMemorySize;
     ecb->getcounterdata = getCounterData;
+
+    if (FFlag::LuauCodegenRuntimeFeedback)
+    {
+        ecb->examinefunction = examineFunctionSafe;
+        ecb->commitfunctions = commitFunctionsSafe;
+    }
 }
 
 void create(lua_State* L)
@@ -470,11 +1112,23 @@ void create(lua_State* L, size_t blockSize, size_t maxTotalSize, AllocationCallb
     if (!codeGenContext->initHeaderFunctions())
         return;
 
+    if (FFlag::LuauCodegenRuntimeFeedback)
+    {
+        // Reserve VM data
+        codeGenContext->getVmData(L->global->mainthread);
+    }
+
     initializeExecutionCallbacks(L, codeGenContext.release());
 }
 
 void create(lua_State* L, SharedCodeGenContext* codeGenContext)
 {
+    if (FFlag::LuauCodegenRuntimeFeedback)
+    {
+        // Reserve VM data
+        codeGenContext->getVmData(L->global->mainthread);
+    }
+
     initializeExecutionCallbacks(L, codeGenContext);
 }
 
@@ -522,24 +1176,50 @@ template<typename AssemblyBuilder>
     AssemblyBuilder& build,
     ModuleHelpers& helpers,
     Proto* proto,
+    uint32_t& irInstCount,
     uint32_t& totalIrInstCount,
     const CompilationOptions& options,
     CodeGenCompilationResult& result,
-    const VmEnvironmentInfo& envInfo
+    const VmEnvironmentInfo& envInfo,
+    const BytecodeFeedback* feedback
 )
 {
     IrBuilder ir(options.hooks, envInfo);
-    ir.buildFunctionIr(proto);
 
-    unsigned instCount = unsigned(ir.function.instructions.size());
-
-    if (totalIrInstCount + instCount >= unsigned(FInt::CodegenHeuristicsInstructionLimit.value))
+    if (FFlag::LuauCodegenRuntimeFeedback)
     {
-        result = CodeGenCompilationResult::CodeGenOverflowInstructionLimit;
-        return {};
+        ir.function.recordFeedback = options.runtimeFeedback;
+
+        if (feedback)
+            ir.function.feedback = *feedback;
     }
 
-    totalIrInstCount += instCount;
+    ir.buildFunctionIr(proto);
+
+    if (FFlag::LuauCodegenRuntimeFeedback)
+    {
+        irInstCount = uint32_t(ir.function.instructions.size());
+
+        if (totalIrInstCount + irInstCount >= unsigned(FInt::CodegenHeuristicsInstructionLimit.value))
+        {
+            result = CodeGenCompilationResult::CodeGenOverflowInstructionLimit;
+            return {};
+        }
+
+        totalIrInstCount += irInstCount;
+    }
+    else
+    {
+        unsigned instCount = unsigned(ir.function.instructions.size());
+
+        if (totalIrInstCount + instCount >= unsigned(FInt::CodegenHeuristicsInstructionLimit.value))
+        {
+            result = CodeGenCompilationResult::CodeGenOverflowInstructionLimit;
+            return {};
+        }
+
+        totalIrInstCount += instCount;
+    }
 
     AssemblyOptions assemblyOptions;
     assemblyOptions.compilationOptions = options;
@@ -551,15 +1231,6 @@ template<typename AssemblyBuilder>
 
     return createNativeProtoExecData(proto, ir);
 }
-
-[[nodiscard]] static CompilationResult compileProtos(
-    const std::optional<ModuleId>& moduleId,
-    lua_State* L,
-    BaseCodeGenContext* codeGenContext,
-    const std::vector<Proto*>& protos,
-    const CompilationOptions& options,
-    CompilationStats* stats
-);
 
 [[nodiscard]] static CompilationResult compileInternal(
     const std::optional<ModuleId>& moduleId,
@@ -600,16 +1271,34 @@ template<typename AssemblyBuilder>
     if (protos.empty())
         return CompilationResult{CodeGenCompilationResult::NothingToCompile};
 
-    return compileProtos(moduleId, L, codeGenContext, protos, options, stats);
+    if (stats != nullptr)
+        stats->functionsTotal = uint32_t(protos.size());
+
+    if (moduleId.has_value())
+    {
+        if (std::optional<ModuleBindResult> existingModuleBindResult = codeGenContext->tryBindExistingModule(*moduleId, protos))
+        {
+            if (stats != nullptr)
+                stats->functionsBound = existingModuleBindResult->functionsBound;
+
+            return CompilationResult{existingModuleBindResult->compilationResult};
+        }
+    }
+
+    return compileProtos(moduleId, L, codeGenContext, protos, options, stats, nullptr);
 }
 
-// One native module's generated code, built from protos whose bytecode ids are unique and ascending, because the module sorts and binds its
-// functions by bytecode id. Building reads only the sources, so it can run away from the VM thread when they are snapshots.
+// One native module's generated code. A module with an id is built from protos whose bytecode ids are unique and ascending, because a shared
+// module is bound by bytecode id. Building reads only the sources, so it can run away from the VM thread when they are snapshots.
 struct CompiledModule
 {
     // The protos the module binds to, in the order of the sources it was built from.
     std::vector<Proto*> targets;
     std::vector<Proto*> sources;
+    // Per-source runtime feedback, or empty when there is none.
+    std::vector<BytecodeFeedback> feedback;
+    // The target of each entry in nativeProtos. Bytecode ids cannot identify it, because a runtime rebuild mixes protos from several chunks.
+    std::vector<Proto*> compiledTargets;
     std::vector<NativeProtoExecDataPtr> nativeProtos;
     std::vector<uint8_t> code;
     std::vector<uint8_t> data;
@@ -619,7 +1308,10 @@ struct CompiledModule
 
 static void compileModule(CompiledModule& module, const CompilationOptions& options, const VmEnvironmentInfo& envInfo)
 {
-    module.stats.functionsTotal = uint32_t(module.sources.size());
+    CODEGEN_ASSERT(module.sources.size() == module.targets.size());
+    CODEGEN_ASSERT(module.feedback.empty() || module.feedback.size() == module.sources.size());
+
+    double startTime = lua_clock();
 
 #if defined(CODEGEN_TARGET_A64)
     static unsigned int cpuFeatures = getCpuFeaturesA64();
@@ -637,22 +1329,31 @@ static void compileModule(CompiledModule& module, const CompilationOptions& opti
 #endif
 
     module.nativeProtos.reserve(module.sources.size());
+    module.compiledTargets.reserve(module.sources.size());
 
     uint32_t totalIrInstCount = 0;
 
-    for (Proto* source : module.sources)
+    for (size_t i = 0; i < module.sources.size(); ++i)
     {
+        Proto* source = module.sources[i];
+        const BytecodeFeedback* feedback = module.feedback.empty() ? nullptr : &module.feedback[i];
         CodeGenCompilationResult protoResult = CodeGenCompilationResult::Success;
+        uint32_t irInstCount = 0;
 
         NativeProtoExecDataPtr nativeExecData =
-            createNativeFunction(nullptr, build, helpers, source, totalIrInstCount, options, protoResult, envInfo);
+            createNativeFunction(nullptr, build, helpers, source, irInstCount, totalIrInstCount, options, protoResult, envInfo, feedback);
         if (nativeExecData != nullptr)
         {
             module.nativeProtos.push_back(std::move(nativeExecData));
+            module.compiledTargets.push_back(module.targets[i]);
         }
         else
         {
-            module.result.protoFailures.push_back({protoResult, source->debugname ? getstr(source->debugname) : "", source->linedefined});
+            const char* debugname = source->debugname ? getstr(source->debugname) : "";
+
+            module.result.protoFailures.push_back(
+                {protoResult, debugname, source->linedefined, source->bytecodeid, source->funid, irInstCount}
+            );
         }
     }
 
@@ -682,6 +1383,7 @@ static void compileModule(CompiledModule& module, const CompilationOptions& opti
     module.stats.functionsCompiled += uint32_t(module.nativeProtos.size());
     module.stats.nativeCodeSizeBytes += build.code.size() * sizeof(build.code[0]);
     module.stats.nativeDataSizeBytes += build.data.size();
+    module.stats.compilationTimeSec = lua_clock() - startTime;
 
     for (size_t i = 0; i < module.nativeProtos.size(); ++i)
     {
@@ -713,23 +1415,14 @@ static CompilationResult bindCompiledModule(const std::optional<ModuleId>& modul
 
     std::vector<Proto*> targets;
     std::vector<NativeProtoExecDataPtr> nativeProtos;
-    for (NativeProtoExecDataPtr& nativeProto : module.nativeProtos)
+    for (size_t i = 0; i < module.nativeProtos.size(); ++i)
     {
-        uint32_t bytecodeId = getNativeProtoExecDataHeader(nativeProto.get()).bytecodeId;
-        auto target = std::find_if(
-            module.targets.begin(),
-            module.targets.end(),
-            [bytecodeId](const Proto* proto)
-            {
-                return uint32_t(proto->bytecodeid) == bytecodeId;
-            }
-        );
-        CODEGEN_ASSERT(target != module.targets.end());
+        Proto* target = module.compiledTargets[i];
 
-        if ((*target)->execdata == nullptr && (*target)->debuginsn == nullptr)
+        if (target->execdata == nullptr && target->debuginsn == nullptr)
         {
-            targets.push_back(*target);
-            nativeProtos.push_back(std::move(nativeProto));
+            targets.push_back(target);
+            nativeProtos.push_back(std::move(module.nativeProtos[i]));
         }
     }
     module.nativeProtos.clear();
@@ -737,8 +1430,9 @@ static CompilationResult bindCompiledModule(const std::optional<ModuleId>& modul
     if (nativeProtos.empty())
         return result;
 
+    // A module with an id may already exist in the shared context, and it can then hold functions that failed to build here.
     const ModuleBindResult bindResult = codeGenContext->bindModule(
-        moduleId, targets, std::move(nativeProtos), module.data.data(), module.data.size(), module.code.data(), module.code.size()
+        moduleId, moduleId ? module.targets : targets, std::move(nativeProtos), module.data.data(), module.data.size(), module.code.data(), module.code.size()
     );
 
     module.stats.functionsBound = bindResult.functionsBound;
@@ -757,42 +1451,6 @@ static VmEnvironmentInfo getVmEnvironmentInfo(lua_State* L)
     return envInfo;
 }
 
-// Compiles uncompiled protos into one native module on the VM thread. Their bytecode ids must be unique and ascending.
-[[nodiscard]] static CompilationResult compileProtos(
-    const std::optional<ModuleId>& moduleId,
-    lua_State* L,
-    BaseCodeGenContext* codeGenContext,
-    const std::vector<Proto*>& protos,
-    const CompilationOptions& options,
-    CompilationStats* stats
-)
-{
-    if (stats != nullptr)
-        stats->functionsTotal = uint32_t(protos.size());
-
-    if (moduleId.has_value())
-    {
-        if (std::optional<ModuleBindResult> existingModuleBindResult = codeGenContext->tryBindExistingModule(*moduleId, protos))
-        {
-            if (stats != nullptr)
-                stats->functionsBound = existingModuleBindResult->functionsBound;
-
-            return CompilationResult{existingModuleBindResult->compilationResult};
-        }
-    }
-
-    CompiledModule module;
-    module.targets = protos;
-    module.sources = protos;
-    compileModule(module, options, getVmEnvironmentInfo(L));
-    CompilationResult result = bindCompiledModule(moduleId, codeGenContext, module);
-
-    if (stats != nullptr)
-        *stats = module.stats;
-
-    return result;
-}
-
 static void addStats(CompilationStats& total, const CompilationStats& stats)
 {
     total.bytecodeSizeBytes += stats.bytecodeSizeBytes;
@@ -802,6 +1460,34 @@ static void addStats(CompilationStats& total, const CompilationStats& stats)
     total.functionsTotal += stats.functionsTotal;
     total.functionsCompiled += stats.functionsCompiled;
     total.functionsBound += stats.functionsBound;
+    total.compilationTimeSec += stats.compilationTimeSec;
+}
+
+[[nodiscard]] static CompilationResult compileProtos(
+    const std::optional<ModuleId>& moduleId,
+    lua_State* L,
+    BaseCodeGenContext* codeGenContext,
+    const std::vector<Proto*>& protos,
+    const CompilationOptions& options,
+    CompilationStats* stats,
+    const std::vector<BytecodeFeedback>* feedbacks
+)
+{
+    CODEGEN_ASSERT(feedbacks == nullptr || feedbacks->size() == protos.size());
+
+    CompiledModule module;
+    module.targets = protos;
+    module.sources = protos;
+    if (feedbacks != nullptr)
+        module.feedback = *feedbacks;
+
+    compileModule(module, options, getVmEnvironmentInfo(L));
+    CompilationResult result = bindCompiledModule(moduleId, codeGenContext, module);
+
+    if (stats != nullptr)
+        addStats(*stats, module.stats);
+
+    return result;
 }
 
 void setHotThreshold(lua_State* L, int threshold)
@@ -891,6 +1577,8 @@ HotBatch* takeHot(lua_State* L, size_t instructionBudget)
 
     for (CompiledModule& module : batch->modules)
     {
+        module.stats.functionsTotal = uint32_t(module.targets.size());
+
         std::sort(
             module.targets.begin(),
             module.targets.end(),
@@ -1028,6 +1716,47 @@ void setUserdataRemapper(lua_State* L, void* context, UserdataRemapperCallback c
 
         L->global->ecb.gettypemapping = cb ? userdataRemapperWrap : nullptr;
     }
+}
+
+void enableRuntimeCompilation(lua_State* L, const CompilationOptions& options, bool promoteVmFunctions)
+{
+    if (BaseCodeGenContext* codeGenContext = getCodeGenContext(L))
+    {
+        VmCodeGenData& vmData = codeGenContext->getVmData(L->global->mainthread);
+        vmData.options = options;
+        vmData.runtimeRebuildEnabled = true;
+        vmData.promoteVmFunctions = promoteVmFunctions;
+    }
+}
+
+bool promoteFunctionNow(lua_State* L, int idx)
+{
+    if (!lua_isLfunction(L, idx))
+        return false;
+
+    BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+    if (codeGenContext == nullptr)
+        return false;
+
+    VmCodeGenData& vmData = codeGenContext->getVmData(L->global->mainthread);
+    if (!vmData.runtimeRebuildEnabled)
+        return false;
+
+    // The newest rebuild is the one that runs
+    Proto* proto = clvalue(luaA_toobject(L, idx))->l.p;
+    while (proto->optimized != nullptr)
+        proto = proto->optimized;
+
+    // Same locks as examineFunction, but no hit threshold
+    if (proto->funid != 0 && (proto->execflags & (PEF_DEBUGLOCKED | PEF_EXECLOCKED)) == 0)
+    {
+        vmData.protosToRebuild.insert(proto);
+        commitFunctions(L->global->mainthread);
+    }
+
+    while (proto->optimized != nullptr)
+        proto = proto->optimized;
+    return proto->execdata != nullptr;
 }
 
 } // namespace CodeGen

@@ -1,8 +1,12 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "IrValueLocationTracking.h"
 
+#include "Luau/IrData.h"
 #include "Luau/IrDump.h"
 #include "Luau/IrUtils.h"
+
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
+LUAU_FASTFLAGVARIABLE(LuauCodegenMaterializingInvalidation)
 
 namespace Luau
 {
@@ -57,20 +61,29 @@ void IrValueLocationTracking::processStoreLocationHint(const StoreLocationHint* 
         // If the value already has a restore location, this hint is redundant
         ValueRestoreLocation existingLoc = function.findRestoreLocation(hint->instIdx, /*limitToCurrentBlock*/ false);
 
-        if (existingLoc.op.kind != IrOpKind::None)
+        if (FFlag::LuauCodegenMaterializingInvalidation)
         {
-            if (existingLoc.lazy)
-            {
-                int prevReg = vmRegOp(existingLoc.op);
-
-                // Remove previous association for the same value
-                if (vmRegValue[prevReg] == hint->instIdx)
-                    vmRegValue[prevReg] = kInvalidInstIdx;
-            }
-            else
-            {
-                // Location has materialized and can no longer be updated
+            // Check if location has materialized and can no longer be updated
+            if (existingLoc.op.kind != IrOpKind::None && !existingLoc.lazy)
                 return;
+        }
+        else
+        {
+            if (existingLoc.op.kind != IrOpKind::None)
+            {
+                if (existingLoc.lazy)
+                {
+                    int prevReg = vmRegOp(existingLoc.op);
+
+                    // Remove previous association for the same value
+                    if (vmRegValue[prevReg] == hint->instIdx)
+                        vmRegValue[prevReg] = kInvalidInstIdx;
+                }
+                else
+                {
+                    // Location has materialized and can no longer be updated
+                    return;
+                }
             }
         }
 
@@ -80,6 +93,36 @@ void IrValueLocationTracking::processStoreLocationHint(const StoreLocationHint* 
         bool captured = function.cfg.captured.regs.test(reg);
 
         invalidateRestoreOp(hint->op, /*skipValueInvalidation*/ false);
+
+        if (FFlag::LuauCodegenMaterializingInvalidation && existingLoc.op.kind != IrOpKind::None && existingLoc.lazy)
+        {
+            // If the location was lazy, it could have been materialized by the invalidation
+            existingLoc = function.findRestoreLocation(hint->instIdx, /*limitToCurrentBlock*/ false);
+
+            if (existingLoc.op.kind != IrOpKind::None)
+            {
+                if (existingLoc.lazy)
+                {
+                    int prevReg = vmRegOp(existingLoc.op);
+
+                    // Remove previous association for the same value
+                    if (vmRegValue[prevReg] == hint->instIdx)
+                        vmRegValue[prevReg] = kInvalidInstIdx;
+                }
+                else
+                {
+                    // Location has materialized and can no longer be updated
+                    if (logger && logger->options.includeRegSpills)
+                    {
+                        logger->formatAppendWithPrefix(
+                            "  ; %%%u keeps materialized location R%d, ignoring R%d\n", hint->instIdx, vmRegOp(existingLoc.op), reg
+                        );
+                    }
+
+                    return;
+                }
+            }
+        }
 
         if (!captured)
         {
@@ -113,11 +156,15 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::STORE_POINTER:
     case IrCmd::STORE_DOUBLE:
     case IrCmd::STORE_INT:
-    case IrCmd::STORE_INT64:
     case IrCmd::STORE_VECTOR:
     case IrCmd::STORE_TVALUE:
     case IrCmd::STORE_SPLIT_TVALUE:
         invalidateRestoreOp(OP_A(inst), /*skipValueInvalidation*/ false);
+        break;
+    case IrCmd::CALL_ATOMIC_GC:
+    case IrCmd::CALL_ATOMIC_GC_GATED:
+    case IrCmd::CALL_ATOMIC_NOGC_VEC:
+        invalidateRestoreOp(OP_C(inst), /*skipValueInvalidation*/ false);
         break;
     case IrCmd::ADJUST_STACK_TO_REG:
         invalidateRestoreVmRegs(vmRegOp(OP_A(inst)), -1);
@@ -132,6 +179,10 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::INVOKE_FASTPCALL:
         // Even if result count is limited, all registers starting from function (ra) might be modified
         invalidateRestoreVmRegs(vmRegOp(OP_A(inst)), -1);
+        break;
+    case IrCmd::INVOKE_NAMECALL:
+        // Even if result count is limited, all registers starting from function (ra) might be modified
+        invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), -1);
         break;
     case IrCmd::DO_ARITH:
     case IrCmd::DO_LEN:
@@ -171,12 +222,22 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::FALLBACK_FORGPREP:
         invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 3);
         break;
+    case IrCmd::FALLBACK_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        invalidateRestoreOp(OP_B(inst), /*skipValueInvalidation*/ false);
+        break;
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        if (unsigned flags = function.uintOp(OP_D(inst)); (flags & 0x1u) != 0)
+            invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 2);
+        else
+            invalidateRestoreOp(OP_B(inst), /*skipValueInvalidation*/ false);
+        break;
 
         // Make sure all VmReg referencing instructions are handled explicitly (only register reads here)
     case IrCmd::LOAD_TAG:
     case IrCmd::LOAD_POINTER:
     case IrCmd::LOAD_DOUBLE:
-    case IrCmd::LOAD_INT64:
     case IrCmd::LOAD_INT:
     case IrCmd::LOAD_FLOAT:
     case IrCmd::LOAD_TVALUE:
@@ -185,7 +246,6 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::JUMP_IF_TRUTHY:
     case IrCmd::JUMP_IF_FALSY:
     case IrCmd::JUMP_EQ_TAG:
-    case IrCmd::SELECT_INT64:
     case IrCmd::SET_TABLE:
     case IrCmd::SET_UPVALUE:
     case IrCmd::INTERRUPT:
@@ -203,6 +263,10 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::GET_TYPEOF:
     case IrCmd::NEWCLOSURE:
     case IrCmd::FINDUPVAL:
+        break;
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
         break;
 
         // These instructions read VmReg only after optimizeMemoryOperandsX64
@@ -240,7 +304,6 @@ void IrValueLocationTracking::afterInstLowering(IrInst& inst, uint32_t instIdx)
     case IrCmd::LOAD_POINTER:
     case IrCmd::LOAD_DOUBLE:
     case IrCmd::LOAD_INT:
-    case IrCmd::LOAD_INT64:
     case IrCmd::LOAD_TVALUE:
         if (OP_A(inst).kind == IrOpKind::VmReg)
             invalidateRestoreOp(OP_A(inst), /*skipValueInvalidation*/ false);
@@ -250,7 +313,6 @@ void IrValueLocationTracking::afterInstLowering(IrInst& inst, uint32_t instIdx)
     case IrCmd::STORE_POINTER:
     case IrCmd::STORE_DOUBLE:
     case IrCmd::STORE_INT:
-    case IrCmd::STORE_INT64:
     case IrCmd::STORE_TVALUE:
         // If this is not the last use of the stored value, we can restore it from this new location
         // Additionally, even if it's a last use, it might allow its argument to be restored
@@ -286,7 +348,8 @@ void IrValueLocationTracking::afterInstLowering(IrInst& inst, uint32_t instIdx)
                 if (!function.cfg.captured.regs.test(reg) && vmRegDependent[reg] == kInvalidInstIdx)
                 {
                     IrCmd forwardCmd = inst.cmd == IrCmd::NUM_TO_UINT ? IrCmd::UINT_TO_NUM : IrCmd::INT_TO_NUM;
-                    function.recordRestoreLocation(instIdx, {ownerLoc.op, IrValueKind::Double, forwardCmd});
+
+                    function.recordRestoreLocation(instIdx, {ownerLoc.op, IrValueKind::Double, forwardCmd, /* lazy */ false, OP_A(inst).index});
 
                     vmRegDependent[reg] = instIdx;
 
@@ -338,7 +401,7 @@ void IrValueLocationTracking::recordRestoreOp(uint32_t instIdx, IrOp location)
 
             if (!captured)
             {
-                function.recordRestoreLocation(depInstIdx, {location, getCmdValueKind(inst.cmd), inst.cmd});
+                function.recordRestoreLocation(depInstIdx, {location, getCmdValueKind(inst.cmd), inst.cmd, /* lazy */ false, instIdx});
 
                 if (logger && logger->options.includeRegSpills)
                     logger->formatAppendWithPrefix("  ; %%%u can be restored from R%d%s\n", depInstIdx, reg, getConversionCmdSuffix(inst.cmd));
@@ -375,7 +438,6 @@ void IrValueLocationTracking::invalidateRestoreOp(IrOp location, bool skipValueI
                 case IrValueKind::Double:
                 case IrValueKind::Pointer:
                 case IrValueKind::Int:
-                case IrValueKind::Int64:
                     return;
                 default:
                     break;
@@ -454,6 +516,62 @@ void IrValueLocationTracking::invalidateRestoreVmRegs(int start, int count)
 
     for (int reg = start; reg <= end; reg++)
         invalidateRestoreOp(IrOp{IrOpKind::VmReg, uint8_t(reg)}, /*skipValueInvalidation*/ false);
+}
+
+void IrValueLocationTracking::setupExitSyncEntry(uint32_t blockIdx)
+{
+    // Reset value tracking for the sync block
+    vmRegValue.fill(kInvalidInstIdx);
+    vmRegDependent.fill(kInvalidInstIdx);
+
+    const uint32_t* guardInstIdx = function.blockToVmExitMap.find(blockIdx);
+
+    if (!guardInstIdx)
+        return;
+
+    const VmExitSyncInfo* syncInfo = function.vmExitInfo.find(*guardInstIdx);
+
+    if (!syncInfo)
+        return;
+
+    for (IrOp op : syncInfo->argOps)
+    {
+        if (op.kind != IrOpKind::Inst)
+            continue;
+
+        IrInst& inst = function.instOp(op);
+        uint32_t instIdx = op.index;
+
+        if (!inst.needsReload)
+            continue;
+
+        ValueRestoreLocation location = function.findRestoreLocation(instIdx, /* limitToCurrentBlock */ false);
+
+        if (location.op.kind != IrOpKind::VmReg)
+            continue;
+
+        int reg = vmRegOp(location.op);
+
+        if (reg > maxReg)
+            maxReg = reg;
+
+        if (location.conversionCmd == IrCmd::NOP)
+        {
+            CODEGEN_ASSERT(vmRegValue[reg] == kInvalidInstIdx || vmRegValue[reg] == instIdx); // Unset or same
+            vmRegValue[reg] = instIdx;
+        }
+        else
+        {
+            CODEGEN_ASSERT(vmRegDependent[reg] == kInvalidInstIdx);
+            vmRegDependent[reg] = instIdx;
+
+            CODEGEN_ASSERT(vmRegValue[reg] == kInvalidInstIdx || vmRegValue[reg] == location.sourceInstIdx); // Unset or same
+            vmRegValue[reg] = location.sourceInstIdx;
+        }
+
+        if (logger && logger->options.includeRegSpills)
+            logger->formatAppendWithPrefix("  ; %%%u can be restored from R%d%s\n", instIdx, reg, getConversionCmdSuffix(location.conversionCmd));
+    }
 }
 
 } // namespace CodeGen

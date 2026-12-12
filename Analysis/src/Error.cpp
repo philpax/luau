@@ -20,6 +20,7 @@ LUAU_FASTINTVARIABLE(LuauIndentTypeMismatchMaxTypeLength, 10)
 LUAU_FASTINTVARIABLE(LuauCyclicSccWarningDisplayLimit, 10)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
+LUAU_FASTFLAG(LuauAssignIndexHandlesUnions)
 
 static std::string wrongNumberOfArgsString(
     size_t expectedCount,
@@ -195,8 +196,18 @@ struct ErrorConverter
         TypeId t = follow(e.table);
         if (get<TableType>(t))
             return "Key '" + e.key + "' not found in table '" + Luau::toString(t) + "'";
-        else if (get<ExternType>(t))
-            return "Key '" + e.key + "' not found in external type '" + Luau::toString(t) + "'";
+        else if (const ExternType* ex = get<ExternType>(t))
+        {
+            if (FFlag::DebugLuauUserDefinedClasses && ex->relation)
+            {
+                if (ex->relation->get_if<Obj>())
+                    return "Property '" + e.key + "' not found in class '" + Luau::toString(t) + "'";
+                else
+                    return "Property '" + e.key + "' not found in instance of class '" + Luau::toString(t) + "'";
+            }
+            else
+                return "Key '" + e.key + "' not found in external type '" + Luau::toString(t) + "'";
+        }
         else
             return "Type '" + Luau::toString(e.table) + "' does not have key '" + e.key + "'";
     }
@@ -873,6 +884,17 @@ struct ErrorConverter
                     result += "    " + toString(ty) + "\n";
                 result += "There are no values that could safely satisfy all of these types at once.";
             }
+            break;
+        case Luau::CannotAssignToNever::Reason::IndexerNarrowed:
+            LUAU_ASSERT(FFlag::LuauAssignIndexHandlesUnions);
+            if (!e.cause.empty())
+            {
+                result += "\n caused by the indexer being given the following incompatible types:\n";
+                for (TypeId ty : e.cause)
+                    result += "    " + toString(ty) + "\n";
+                result += "There are no values that could safely satisfy all of these types at once.";
+            }
+            break;
         }
 
         return result;
@@ -1032,58 +1054,74 @@ struct ErrorConverter
             return "Access to 'self' before all of its fields have been initialized";
     }
 
-    std::string operator()(const TypeAnnotationRequired& err) const
-    {
-        ToStringOptions opts;
-        opts.functionTypeArguments = true;
-        opts.ignoreSyntheticName = true;
-        auto tos = toStringDetailed(err.inferredTy, opts);
-        if (!tos.invalid && !tos.truncated && !tos.error)
-            return "Type annotation required here.  Consider " + tos.name;
-        else
-            return "Type annotation required here.  Unable to infer the type of this function.";
-    }
-
     std::string operator()(const ConstructorsShouldNotReturnAnything&) const
     {
         return "Class constructors should not return anything.";
-    }
-
-    std::string operator()(const CyclicClassInheritance& e) const
-    {
-        std::string s = "Cyclic class inheritance detected: ";
-        bool first = true;
-        for (const Name& name : e.cycle)
-        {
-            if (first)
-                first = false;
-            else
-                s += " -> ";
-            s += name;
-        }
-        return s;
     }
 
     std::string operator()(const InvalidClassExtension& e) const
     {
         switch (e.context)
         {
-            case InvalidClassExtension::ClassIsNotOpen:
-                return "Non-open class " + toString(e.baseClass) + " cannot be extended";
-            case InvalidClassExtension::BaseIsClassInstance:
-                return "Object of type " + toString(e.baseClass) + " cannot be extended because it is an object, not a class";
-            case InvalidClassExtension::NotAClass:
-                return "Cannot extend non-class of type " + toString(e.baseClass);
-            default:
-                LUAU_ASSERT(0);
-                return "Cannot extend non-class of type " + toString(e.baseClass);
+        case InvalidClassExtension::ClassIsNotOpen:
+            return "Non-open class " + toString(e.baseClass) + " cannot be extended";
+        case InvalidClassExtension::BaseIsClassInstance:
+            return "Object of type " + toString(e.baseClass) + " cannot be extended because it is an object, not a class";
+        case InvalidClassExtension::NotAClass:
+            return "Cannot extend non-class of type " + toString(e.baseClass);
+        default:
+            LUAU_ASSERT(0);
+            return "Cannot extend non-class of type " + toString(e.baseClass);
         }
     }
 
     std::string operator()(const IncompatibleClassMethodOverride& e) const
     {
-        return "Method '" + e.method + "' on class '" + e.className + "' is not a compatible override of the method inherited from superclass '" +
-               e.superName + "'";
+        if (e.method == "__eq" || e.method == "__lt" || e.method == "__le")
+        {
+            return "Illegal override of comparison metamethod '" + e.method + "' on class '" + e.className + "' inherited from superclass '" +
+                   e.superName + "'";
+        }
+        else
+        {
+            return "Method '" + e.method + "' on class '" + e.className + "' is not a compatible override of the method inherited from superclass '" +
+                   e.superName + "'";
+        }
+    }
+
+    std::string operator()(const IllegalClassPropertyOverride& e) const
+    {
+        return "Illegal override of property '" + e.property + "' on class '" + e.className + "' inherited from superclass '" + e.superName + "'";
+    }
+
+    std::string operator()(const MissingConstructor& e) const
+    {
+        return e.neededForPrivateProps ? e.className + " needs to define a constructor because it has private fields"
+                                       : "'" + e.className + "' inherits a constructor from '" + e.superName + "', so it needs to define one too";
+    }
+
+    std::string operator()(const NotIterable& e) const
+    {
+        return "`" + toString(e.ty) + "` is not iterable";
+    }
+
+    std::string operator()(const IllegalPrivateAccess& e) const
+    {
+        switch (e.reasoning)
+        {
+        case IllegalPrivateAccess::Reasoning::UnknownProp:
+            return "Attempt to access unknown private property '" + e.propName + "'";
+        case IllegalPrivateAccess::Reasoning::NonMethodContext:
+            return "Attempt to access private property of class '" + e.className + "' outside a method of that class";
+        case IllegalPrivateAccess::Reasoning::NotAClass:
+            return "Attempt to access private property of a value which is not exactly a class or an instance of a class";
+        case IllegalPrivateAccess::Reasoning::UnknownPropOnClass:
+            return "Attempt to access unknown private property of class '" + e.className + "'. Is '" + e.propName + "' a method?";
+        case IllegalPrivateAccess::Reasoning::UnknownPropOnInstance:
+            return "Attempt to access unknown private property '" + e.propName + "' on an instance of class '" + e.className + "'";
+        default:
+            LUAU_UNREACHABLE();
+        }
     }
 };
 
@@ -1317,11 +1355,6 @@ bool FunctionExitsWithoutReturning::operator==(const FunctionExitsWithoutReturni
     return expectedReturnType == rhs.expectedReturnType;
 }
 
-bool CyclicClassInheritance::operator==(const CyclicClassInheritance& rhs) const
-{
-    return cycle.size() == rhs.cycle.size() && std::equal(cycle.begin(), cycle.end(), rhs.cycle.begin());
-}
-
 bool InvalidClassExtension::operator==(const InvalidClassExtension& rhs) const
 {
     return context == rhs.context && baseClass == rhs.baseClass;
@@ -1331,6 +1364,27 @@ bool IncompatibleClassMethodOverride::operator==(const IncompatibleClassMethodOv
 {
     return method == rhs.method && className == rhs.className && superName == rhs.superName;
 }
+
+bool IllegalClassPropertyOverride::operator==(const IllegalClassPropertyOverride& rhs) const
+{
+    return property == rhs.property && className == rhs.className && superName == rhs.superName;
+}
+
+bool MissingConstructor::operator==(const MissingConstructor& rhs) const
+{
+    return className == rhs.className && superName == rhs.superName && neededForPrivateProps == rhs.neededForPrivateProps;
+}
+
+bool NotIterable::operator==(const NotIterable& rhs) const
+{
+    return ty == rhs.ty;
+}
+
+bool IllegalPrivateAccess::operator==(const IllegalPrivateAccess& rhs) const
+{
+    return className == rhs.className && propName == rhs.propName && reasoning == rhs.reasoning;
+}
+
 
 int TypeError::code() const
 {
@@ -1549,11 +1603,6 @@ bool UnappliedTypeFunction::operator==(const UnappliedTypeFunction& rhs) const
 bool AmbiguousFunctionCall::operator==(const AmbiguousFunctionCall& rhs) const
 {
     return function == rhs.function && arguments == rhs.arguments;
-}
-
-bool TypeAnnotationRequired::operator==(const TypeAnnotationRequired& rhs) const
-{
-    return inferredTy == rhs.inferredTy;
 }
 
 bool UninitializedFieldAccess::operator==(const UninitializedFieldAccess& rhs) const
@@ -1824,14 +1873,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, UninitializedFieldAccess>)
     {
     }
-    else if constexpr (std::is_same_v<T, TypeAnnotationRequired>)
-    {
-        e.inferredTy = clone(e.inferredTy);
-    }
     else if constexpr (std::is_same_v<T, ConstructorsShouldNotReturnAnything>)
-    {
-    }
-    else if constexpr (std::is_same_v<T, CyclicClassInheritance>)
     {
     }
     else if constexpr (std::is_same_v<T, InvalidClassExtension>)
@@ -1839,6 +1881,19 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
         e.baseClass = clone(e.baseClass);
     }
     else if constexpr (std::is_same_v<T, IncompatibleClassMethodOverride>)
+    {
+    }
+    else if constexpr (std::is_same_v<T, IllegalClassPropertyOverride>)
+    {
+    }
+    else if constexpr (std::is_same_v<T, MissingConstructor>)
+    {
+    }
+    else if constexpr (std::is_same_v<T, NotIterable>)
+    {
+        e.ty = clone(e.ty);
+    }
+    else if constexpr (std::is_same_v<T, IllegalPrivateAccess>)
     {
     }
     else

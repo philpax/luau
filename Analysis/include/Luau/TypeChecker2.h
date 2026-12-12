@@ -68,7 +68,8 @@ void check(
     Module* module
 );
 
-enum class AnnotationCheckMode {
+enum class AnnotationCheckMode
+{
     Function,
     Method,
     Constructor,
@@ -130,8 +131,6 @@ private:
     TypeId lookupExpectedType(AstExpr* expr) const;
     TypePackId lookupExpectedPack(AstExpr* expr, TypeArena& arena) const;
     TypePackId reconstructPack(AstArray<AstExpr*> exprs, TypeArena& arena);
-    // Clip with LuauDontUseInnermostScope
-    Scope* findInnermostScope_DEPRECATED(Location location) const;
     void visit(AstStat* stat);
     void visit(AstStatIf* ifStatement);
     void visit(AstStatWhile* whileStatement);
@@ -147,7 +146,6 @@ private:
     void reportErrorsFromAssigningToNever(AstExpr* lhs, TypeId rhsType);
     void visit(AstStatAssign* assign);
     void visit(AstStatCompoundAssign* stat);
-    void checkFunctionAnnotations(AstExprFunction* func, AnnotationCheckMode mode, Location location);
     void visit(AstStatFunction* stat);
     void visit(AstStatLocalFunction* stat);
     void visit(const AstTypeList* typeList);
@@ -159,15 +157,16 @@ private:
     void visit(AstStatDeclareExternType* stat);
     void checkExtendsClause(AstStatClass* stat);
     void visit(AstStatClass* stat);
-    void visitConstructor(AstStatClass* stat, const AstClassMethod* method);
-    void checkMethodOverride(AstStatClass* stat, const AstClassMethod* method);
+    void visitConstructor(AstStatClass* stat, const AstClassMethod* method, const ExternType* superInstanceEtv);
+    void checkMemberOverrides(AstStatClass* stat, const ExternType* superInstanceEtv);
+    void checkPropertyOverride(AstStatClass* stat, const AstClassProperty* property, const ExternType* superInstanceEtv);
+    void checkMethodOverride(AstStatClass* stat, const AstClassMethod* method, const ExternType* superInstanceEtv);
     void visit(AstStatError* stat);
     void visit(AstExpr* expr, ValueContext context);
     void visit(AstExprGroup* expr, ValueContext context);
     void visit(AstExprConstantNil* expr);
     void visit(AstExprConstantBool* expr);
     void visit(AstExprConstantNumber* expr);
-    void visit(AstExprConstantInteger* expr);
     void visit(AstExprConstantString* expr);
     void visit(AstExprLocal* expr);
     void visit(AstExprGlobal* expr);
@@ -176,7 +175,15 @@ private:
     void visit(AstExprCall* call);
     std::optional<TypeId> tryStripUnionFromNil(TypeId ty) const;
     TypeId stripFromNilAndReport(TypeId ty, const Location& location);
-    void visitExprName(AstExpr* expr, Location location, const std::string& propName, ValueContext context, TypeId astIndexExprTy);
+    void checkPrivateFieldAccess(TypeId exprType, Location location, const std::string& propName, ValueContext context);
+    void visitExprName(
+        AstExpr* expr,
+        Location location,
+        const std::string& propName,
+        ValueContext context,
+        TypeId astIndexExprTy,
+        bool privateFieldAccess = false
+    );
     void visit(AstExprIndexName* indexName, ValueContext context);
     void indexExprMetatableHelper(AstExprIndexExpr* indexExpr, const MetatableType* metaTable, TypeId exprType, TypeId indexType);
     void visit(AstExprIndexExpr* indexExpr, ValueContext context);
@@ -262,6 +269,45 @@ private:
         size_t argHeadSize,
         Location callLocation
     );
+
+    // Nested in TypeChecker2 so we can use lookupExpr
+    struct FindUninitializedAccesses : public AstVisitor
+    {
+        NotNull<AstLocal> self;
+        NotNull<DenseHashSet<std::string>> uninitializedFields;
+        DenseHashSet<std::string> methodNames;
+
+        std::optional<AstExpr*> violatingRef;
+        DenseHashMap<std::string, AstExpr*> violatingFields;
+
+        // NULL if there is no base class constructor or it's been called
+        TypeId superConstructor;
+        NotNull<TypeChecker2> checker;
+
+        FindUninitializedAccesses(
+            AstLocal* self,
+            NotNull<DenseHashSet<std::string>> uninitializedFields,
+            DenseHashSet<std::string> methodNames,
+            TypeId superConstructor,
+            NotNull<TypeChecker2> checker
+        )
+            : self(self)
+            , uninitializedFields(uninitializedFields)
+            , methodNames(std::move(methodNames))
+            , superConstructor(superConstructor)
+            , checker(checker)
+        {
+            LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
+        }
+
+        bool visit(AstExprLocal* local) override;
+        bool visit(AstExprIndexName* indexName) override;
+        bool visit(AstExprIndexExpr* indexName) override;
+        bool visit(AstExprTypeAssertion* expr) override;
+        bool visit(AstExprCall* call) override;
+    };
+
+    DenseHashSet<const ExternType*> classStack;
 };
 
 } // namespace Luau

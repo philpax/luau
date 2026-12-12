@@ -9,8 +9,6 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
-LUAU_FASTFLAG(LuauNewTypePathErrorMessages)
-LUAU_FASTFLAG(LuauIterativeTypeSearcher)
 
 TEST_SUITE_BEGIN("UnionTypes");
 
@@ -165,8 +163,6 @@ TEST_CASE_FIXTURE(Fixture, "index_on_a_union_type_with_property_guaranteed_to_ex
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("(A | B) -> number", toString(requireType("f")));
 }
@@ -181,8 +177,6 @@ TEST_CASE_FIXTURE(Fixture, "index_on_a_union_type_with_mixed_types")
             return t.x
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("(A | B) -> number | string", toString(requireType("f")));
@@ -199,8 +193,6 @@ TEST_CASE_FIXTURE(Fixture, "index_on_a_union_type_works_at_arbitrary_depth")
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("(A | B) -> number | string", toString(requireType("f")));
 }
@@ -216,8 +208,6 @@ TEST_CASE_FIXTURE(Fixture, "index_on_a_union_type_with_one_optional_property")
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("(A | B) -> number?", toString(requireType("f")));
 }
@@ -232,8 +222,6 @@ TEST_CASE_FIXTURE(Fixture, "index_on_a_union_type_with_missing_property")
             return t.x
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
@@ -257,8 +245,6 @@ TEST_CASE_FIXTURE(Fixture, "index_on_a_union_type_with_one_property_of_type_any"
             return t.x
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("(A | B) -> any", toString(requireType("f")));
@@ -293,8 +279,6 @@ TEST_CASE_FIXTURE(Fixture, "optional_union_members")
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
     CHECK_EQ("Value of type 'A?' could be nil", toString(result.errors[0]));
@@ -311,8 +295,6 @@ TEST_CASE_FIXTURE(Fixture, "optional_union_functions")
             return b.foo(1, 2)
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
@@ -331,8 +313,6 @@ TEST_CASE_FIXTURE(Fixture, "optional_union_methods")
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
     CHECK_EQ("Value of type 'A?' could be nil", toString(result.errors[0]));
@@ -347,8 +327,6 @@ TEST_CASE_FIXTURE(Fixture, "optional_union_follow")
         function f(a: number, b: number?, c: number?) return -a end
         return f()
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
@@ -552,24 +530,14 @@ end
 
     if (!FFlag::DebugLuauForceOldSolver)
     {
-        if (FFlag::LuauNewTypePathErrorMessages)
-            CHECK_EQ(
-                toString(result.errors[0]),
-                "Expected this to be '{ w: number }', but got 'X | Y | Z'; \n"
-                "this is because \n\t"
-                " * `X` is not a subtype of `{ w: number }`\n\t"
-                " * `Y` is not a subtype of `{ w: number }`\n\t"
-                " * `Z` is not a subtype of `{ w: number }`"
-            );
-        else
-            CHECK_EQ(
-                toString(result.errors[0]),
-                "Expected this to be '{ w: number }', but got 'X | Y | Z'; \n"
-                "this is because \n\t"
-                " * the 1st component of the union is `X`, which is not a subtype of `{ w: number }`\n\t"
-                " * the 2nd component of the union is `Y`, which is not a subtype of `{ w: number }`\n\t"
-                " * the 3rd component of the union is `Z`, which is not a subtype of `{ w: number }`"
-            );
+        CHECK_EQ(
+            toString(result.errors[0]),
+            "Expected this to be '{ w: number }', but got 'X | Y | Z'; \n"
+            "this is because \n\t"
+            " * `X` is not a subtype of `{ w: number }`\n\t"
+            " * `Y` is not a subtype of `{ w: number }`\n\t"
+            " * `Z` is not a subtype of `{ w: number }`"
+        );
     }
     else
     {
@@ -633,8 +601,6 @@ TEST_CASE_FIXTURE(Fixture, "dont_allow_cyclic_unions_to_be_inferred")
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
@@ -671,8 +637,6 @@ TEST_CASE_FIXTURE(Fixture, "indexing_into_a_cyclic_union_doesnt_crash")
             return x[0]
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     // this is a cyclic union of number arrays, so it _is_ a table, even if it's a nonsense type.
     // no need to generate a NotATable error here. The new solver automatically handles this and
@@ -919,12 +883,8 @@ TEST_CASE_FIXTURE(Fixture, "union_of_functions_with_mismatching_result_variadics
 
 TEST_CASE_FIXTURE(Fixture, "less_greedy_unification_with_union_types")
 {
-    DOES_NOT_PASS_WITH_EXACT_TABLES();
-
     if (FFlag::DebugLuauForceOldSolver)
         return;
-
-    ScopedFastFlag _{FFlag::LuauIterativeTypeSearcher, true};
 
     CheckResult result = check(R"(
         local function f(t): { x: number } | { x: string }
@@ -932,8 +892,6 @@ TEST_CASE_FIXTURE(Fixture, "less_greedy_unification_with_union_types")
             return t
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_NO_ERRORS(result);
 
@@ -953,8 +911,6 @@ TEST_CASE_FIXTURE(Fixture, "less_greedy_unification_with_union_types_2")
         end
     )");
 
-    ignoreMissingAnnotations(result);
-
     LUAU_REQUIRE_NO_ERRORS(result);
 
     CHECK_EQ("({ x: number } | { x: string }) -> number | string", toString(requireType("f")));
@@ -972,8 +928,6 @@ TEST_CASE_FIXTURE(Fixture, "union_table_any_property")
             sup = sub
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_NO_ERRORS(result);
 }
@@ -1027,8 +981,6 @@ TEST_CASE_FIXTURE(Fixture, "lookup_prop_of_intersection_containing_unions")
             return options.variables
         end
     )");
-
-    ignoreMissingAnnotations(result);
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
@@ -1092,8 +1044,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bounds_propagate_into_free_union_bounds")
 
 TEST_CASE_FIXTURE(Fixture, "oss_2134")
 {
-    DOES_NOT_PASS_WITH_EXACT_TABLES();
-
     CheckResult result = check(R"(
         local function addIndex <A, B, C> (op: ((value: A) -> B, array: {A}) -> {C})
             return function <K> (idxOp: (key: K, value: A) -> B, tbl: { [K]: A })
@@ -1125,14 +1075,11 @@ TEST_CASE_FIXTURE(Fixture, "oss_2134")
         local mapTest = addIndex(map)
         local mapResult = mapTest(mapWithIndex, myArr)
     )");
-    ignoreMissingAnnotations(result);
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(Fixture, "oss_2393")
 {
-    DOES_NOT_PASS_WITH_EXACT_TABLES();
-
     CheckResult result = check(R"(
         --!strict
 
@@ -1149,7 +1096,6 @@ TEST_CASE_FIXTURE(Fixture, "oss_2393")
 
         process(ex)
     )");
-    ignoreMissingAnnotations(result);
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
