@@ -177,7 +177,7 @@ static int quaternion_between(lua_State* L)
 
     LUA_VECTOR_TYPE length = luai_sqrt(x * x + y * y + z * z + w * w);
 
-    lua_pushquaternion(L, x / length, y / length, z / length, w / length);
+    lua_pushquaternion(L, float(x / length), float(y / length), float(z / length), float(w / length));
 
     return 1;
 }

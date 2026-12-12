@@ -321,10 +321,10 @@ static int vector_rotate(lua_State* L)
     const LUA_VECTOR_TYPE* v = luaL_checkvector(L, 1);
     const short* q = luaL_checkquaternion(L, 2);
 
-    LUA_VECTOR_TYPE qx = luai_maxf(q[0] / 32767., -1.);
-    LUA_VECTOR_TYPE qy = luai_maxf(q[1] / 32767., -1.);
-    LUA_VECTOR_TYPE qz = luai_maxf(q[2] / 32767., -1.);
-    LUA_VECTOR_TYPE qw = luai_maxf(q[3] / 32767., -1.);
+    LUA_VECTOR_TYPE qx = luai_maxf(float(q[0] / 32767.), -1.f);
+    LUA_VECTOR_TYPE qy = luai_maxf(float(q[1] / 32767.), -1.f);
+    LUA_VECTOR_TYPE qz = luai_maxf(float(q[2] / 32767.), -1.f);
+    LUA_VECTOR_TYPE qw = luai_maxf(float(q[3] / 32767.), -1.f);
 
     LUA_VECTOR_TYPE u[3] = { qx, qy, qz };
     LUA_VECTOR_TYPE c[3] = { qy * v[2] - qz * v[1], qz * v[0] - qx * v[2], qx * v[1] - qy * v[0] };
